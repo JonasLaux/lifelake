@@ -101,6 +101,54 @@ test "key exchange forwards only the access token and retries an expired grant w
     }
 }
 
+test "Garmin returns a plain JWT and renews it at its own expiry" {
+    let auth = provide { std.sys.Host } {
+        std.json.decode<Preset>(std.sys.Fs.read_text("connectors/garmin/connector.json")?)?.auth
+    }
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
+              std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        install_test_connector(std.json.encode(auth))?
+        let path = "/app/lifelake.json"
+        let pending = Pending {}
+        std.sys.Clock.Test.advance(std.time.seconds(100))
+        let target = "/personalapitoken-service/personal-api/personal-api-key/token"
+        let first = "eyJhbGciOiJSUzI1NiJ9.${std.enc.base64_str(r#"{"sub":"test","exp":220}"#, .UrlNoPad)}.c2ln"
+        http.ClientStubCtrl.on(.Post, .Target { target: target.clone() }, 200, "$first\r\n")
+        let _ = connect_source(path, Connect { name: "books", connector: "books", secret: "original-key" }, mut pending)?
+        let source = runtime_config(path)?.sources.get("books")?
+        assert logins(path)?.get("books")?.expires == 220
+        assert managed_variable(path, "books", source)? == .Some("GARMIN_ACCESS_TOKEN=$first")
+        assert http.ClientStubCtrl.request_count() == 1
+        std.sys.Clock.Test.advance(std.time.seconds(120))
+        http.ClientStubCtrl.clear_routes()
+        let next = "eyJhbGciOiJSUzI1NiJ9.${std.enc.base64_str(r#"{"exp":500}"#, .UrlNoPad)}.c2ln"
+        http.ClientStubCtrl.on(.Post, .Target { target }, 200, next)
+        assert managed_variable(path, "books", source)? == .Some("GARMIN_ACCESS_TOKEN=$next")
+        assert http.ClientStubCtrl.requests()[1].headers.get("Authorization") == .Some("ApiKey original-key")
+        assert logins(path)?.get("books")?.expires == 500
+    }
+}
+
+test "invalid or expired JWT responses never create a login or expose the response" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
+              std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        install_test_connector(r#"{"kind":"key_exchange","token_env":"TOKEN","token_url":"https://example.org/token","raw_jwt":true}"#)?
+        let path = "/app/lifelake.json"
+        let pending = Pending {}
+        std.sys.Clock.Test.advance(std.time.seconds(100))
+        let expired = std.enc.base64_str(r#"{"exp":99}"#, .UrlNoPad)
+        for body in ["", "private-error", "e30.e30.c2ln", "e30.$expired.c2ln", "e30.invalid.c2ln", "e30.e30.c2ln.extra"] {
+            http.ClientStubCtrl.clear_routes()
+            http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, body)
+            let request = Connect { name: "books", connector: "books", secret: "original-key" }
+            assert try { let _ = connect_source(path, request, mut pending)?; false } catch {
+                Invalid { reason } => !reason.contains("original-key") && (body.is_empty() || !reason.contains(body)),
+            }
+        }
+        assert !std.sys.Fs.exists("$path.vault")?
+    }
+}
+
 test "an expired sign-in cannot exchange a code or create a connection" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
               std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {

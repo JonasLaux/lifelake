@@ -49,6 +49,7 @@ priv fn now_seconds() -> u64 needs { std.sys.Clock } {
 }
 
 priv fn valid_metadata(auth: Auth) -> bool {
+    if auth.raw_jwt && (auth.kind != "key_exchange" || !auth.response_path.is_empty() || !auth.success_field.is_empty()) { return false }
     if auth.kind == "none" { return auth == Auth {} }
     if auth.kind == "api_key" { return valid_variable(auth.key_env) }
     if !valid_variable(auth.token_env) || !auth.token_url.starts_with("https://") { return false }
