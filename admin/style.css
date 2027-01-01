@@ -24,8 +24,8 @@ header .wrap {height:72px}
 .ok .dot,.dot.ok {background:var(--mint)}
 .warn .dot,.dot.warn {background:var(--warn)}
 svg {display:block;flex:none;width:17px;height:17px}
-input,select,button {border:1px solid var(--edge);color:var(--text);border-radius:8px;font:inherit}
-input,select {background:var(--bg);padding:10px 12px;width:100%;min-width:0}
+input,select,textarea,button {border:1px solid var(--edge);color:var(--text);border-radius:8px;font:inherit}
+input,select,textarea {background:var(--bg);padding:10px 12px;width:100%;min-width:0}
 select {display:none}
 input::placeholder {color:#93a3b8}
 button {cursor:pointer;justify-content:center;min-height:38px;font-weight:550;font-size:.86rem;
@@ -71,7 +71,6 @@ canvas {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object
 #status.warn {color:var(--warn)}
 #status.ok {color:var(--mint)}
 .lake button {background:#192d3e;border-color:#3c5265;color:#edf5ff;min-height:35px}
-.lake button.quiet {background:#1121339c;border-color:transparent;color:#c8d7e5}
 .lake button:hover {background:#2c4459}
 #setup,#feedback {margin-top:16px;display:flex;gap:13px;align-items:center;padding:15px 19px;border-radius:9px;color:var(--warn);background:#251f1c;border:1px solid #4d3c28}
 #setup>svg {align-self:flex-start;margin-top:3px}
@@ -79,7 +78,6 @@ canvas {position:absolute;inset:0;width:100%;height:100%;object-fit:cover;object
 #setup button {margin-left:auto;color:var(--warn);font-size:.82rem;gap:4px}
 #setup button:hover {background:#483625}
 #feedback {background:#112928;color:var(--mint);border-color:#24534e}
-#feedback.error {color:var(--danger);background:#281c22;border-color:#593239}
 dl {padding:18px 0;border-bottom:1px solid var(--line)}
 dl div {display:grid;grid-template-columns:192px 1fr;align-items:baseline;gap:16px;padding:10px 0}
 dt {color:var(--muted);gap:11px}
@@ -89,15 +87,17 @@ code,pre {font-family:ui-monospace,SFMono-Regular,Menlo,monospace;font-size:.82r
 code {color:#c6d9e8}
 .library {margin-top:21px}
 #count {font-size:.8rem;color:var(--muted);font-weight:500;vertical-align:2px;margin-left:4px}
-#collections {margin-top:12px}
-#collections button {width:100%;text-align:left;height:55px;gap:12px;background:none;border-radius:0;border:0;border-bottom:1px solid var(--line);padding:0 8px;justify-content:flex-start}
-#collections button:hover {background:var(--base)}
-#collections .label {overflow:hidden;text-overflow:ellipsis}
-#collections .number {margin-left:auto;color:var(--muted);font-weight:450}
-#collections svg {color:var(--muted)}
-.empty,#problem {border:1px dashed var(--edge);border-radius:12px;text-align:center;padding:32px 16px}
-.empty svg {width:23px;height:23px;margin:0 auto 10px}
-.empty p,#problem p,.pager {color:var(--muted);font-size:.85rem;margin-top:4px}
+.library p {font-size:.865rem;color:var(--muted);margin:7px 0 14px}
+#tools button {width:100%;text-align:left;gap:14px;background:none;border-radius:0;border:0;border-bottom:1px solid var(--line);padding:16px 8px;justify-content:flex-start;white-space:normal}
+#tools button:hover {background:var(--base)}
+#tools span {min-width:0;overflow-wrap:anywhere}
+#tools code {font-size:.91rem;color:var(--text);font-weight:550}
+#tools button:hover code {color:var(--mint)}
+#tools small {display:block;margin-top:3px;color:var(--muted);font-size:.83rem;font-weight:400}
+#tools svg:first-child {color:var(--mint);width:20px;height:20px}
+#tools svg:last-child {color:var(--muted);margin-left:auto}
+#problem {border:1px dashed var(--edge);border-radius:12px;text-align:center;padding:32px 16px}
+#problem p {color:var(--muted);font-size:.85rem;margin-top:4px}
 #problem button {margin:17px auto 0}
 dialog {width:min(480px,94%);max-height:90dvh;padding:25px;background:var(--base);color:var(--text);border:1px solid var(--edge);border-radius:14px}
 dialog::backdrop {background:#03070dc7}
@@ -112,11 +112,17 @@ button.primary.danger {background:var(--danger);color:#361217}
 #help code {display:block;overflow-wrap:anywhere;padding:10px;background:var(--bg)}
 .foot {margin-top:26px;justify-content:flex-end;flex-wrap:wrap}
 #remove {margin-right:auto;padding:0}
-#viewer {width:min(740px,94%)}
-#records {margin-top:18px}
-.pager {padding-top:14px;gap:8px}
-summary {cursor:pointer;padding:12px 0;overflow-wrap:anywhere;font-family:ui-monospace,monospace;font-size:.85rem}
-details {border-top:1px solid var(--line)}
+#viewer {width:min(640px,94%)}
+#viewer .foot {justify-content:space-between;margin-top:14px}
+#notice {margin:0;flex:1 1 200px}
+#toolName,textarea {font-family:ui-monospace,SFMono-Regular,Menlo,monospace}
+#toolName {font-size:1.04rem;letter-spacing:0}
+textarea {display:block;margin-top:8px;resize:vertical;font-size:.88rem;font-weight:400}
+#response {margin-top:22px}
+#response h3 {margin-bottom:8px}
+#result {max-height:36vh;overflow:auto}
+summary {cursor:pointer;padding:12px 0;color:var(--muted);font-size:.84rem}
+details {margin-top:14px;border-block:1px solid var(--line)}
 pre {color:#b4ecdd;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;background:var(--bg);padding:14px;border-radius:6px}
 @keyframes open {from {opacity:.6;transform:translateY(7px)}}
 @keyframes rotate {to {transform:rotate(360deg)}}
@@ -149,7 +155,9 @@ pre {color:#b4ecdd;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;b
   dl div {grid-template-columns:45% minmax(0,1fr);gap:10px}
   dt {gap:7px;font-size:.81rem}
   dd,code {font-size:.79rem}
-  .empty {padding:25px 12px}
+  #tools button {gap:10px;padding:14px 3px}
+  #tools code {font-size:.82rem}
+  #tools small {font-size:.8rem}
   dialog {padding:19px}
   button {min-height:42px}
   .foot {gap:6px}

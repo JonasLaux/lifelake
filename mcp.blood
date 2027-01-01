@@ -1,75 +1,35 @@
 namespace lifelake
 
-@derive(std.Json)
-@std.Json(deny_unknown_fields)
-priv struct Query {
-    source: str
-    collection: str
-    id: Option<str> = .None
-    offset: i64 = 0
-    limit: i64 = 10
-}
-
-@derive(std.Json)
-priv struct Description {
-    fields: Vec<str>
-    sample: Item
-}
-
-priv fn dispatch(config: Settings, call: mcp.Tool.Call) -> mcp.Tool.Result
-    needs { std.sys.Fs } fails { std.sys.IoError, bsqlite.Error, std.json.Bad, Invalid, mcp.Error } {
-    // SQLite can report Busy during open, before a connection timeout can be set.
-    let lock = std.sys.Fs.lock_path(config.database, .Shared)?
-    defer { std.sys.Fs.Lock.release(move lock) }
-    let db = bsqlite.Database.open(config.database)?
-    defer { bsqlite.Database.close(move db) }
-    match call.name {
-        "list_collections" => {
-            if call.arguments_raw != "{}" { fail Invalid { reason: "Expected no arguments" } }
-            mcp.Tool.Result.text(std.json.encode(collections(mut db, config)?))
+priv fn serve(path: str, gateway: Gateway)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
+    fails { mcp.Error, mcp.stdio.Error } {
+    let tools = Vec.new<mcp.Tool>()
+    for source in gateway.connections.keys_view() {
+        let .Some(info) = gateway.connections.get_view(source) else { continue }
+        if !info.problem.is_empty() {
+            let reason = info.problem
+            std.sys.Stdio.eprintln("$source: $reason")
+            continue
         }
-        "describe_collection" => {
-            let query = call.decode<Query>()?
-            query.limit = 1
-            let rows = records(mut db, config, query)?
-            let .Some(sample) = rows.get_cloned(0) else { fail Invalid { reason: "Collection not found" } }
-            let .Object { keys, .. } = sample.data else { fail Invalid { reason: "Expected object data" } }
-            let fields = Vec.new<str>()
-            for i in 0..keys.len() { fields.push(keys.get(i).clone()) }
-            mcp.Tool.Result.structured(Description { fields: move fields, sample: move sample })?
+        for op in info.tools {
+            let name = op.name
+            tools.push(mcp.Tool.new("$source.$name", op.description.clone(), mcp.Schema.parse(op.input_schema.encode())?)
+                .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(true) }))
         }
-        "read_records" => {
-            let query = call.decode<Query>()?
-            mcp.Tool.Result.text(std.json.encode(records(mut db, config, query)?))
-        }
-        _ => mcp.Tool.Result.error("Unknown tool")
     }
-}
-
-priv fn tool(name: str, description: str, schema: str) -> mcp.Tool fails { mcp.Error } {
-    mcp.Tool.new(name.clone(), description.clone(), mcp.Schema.parse(schema)?)
-        .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(false) })
-}
-
-priv fn serve(config: Settings) needs { std.sys.Stdio, std.sys.Fs } fails { mcp.Error, mcp.stdio.Error } {
-    let catalog = mcp.Catalog.new(tools: [
-        tool("list_collections", "List synced collections, record counts and latest sync times.",
-            r#"{"type":"object","properties":{},"additionalProperties":false}"#)?,
-        tool("describe_collection", "Show one record and its top-level data fields.",
-            r#"{"type":"object","properties":{"source":{"type":"string"},"collection":{"type":"string"}},"required":["source","collection"],"additionalProperties":false}"#)?,
-        tool("read_records", "Read records ordered by id. Filter by exact id or page with offset and limit.",
-            r#"{"type":"object","properties":{"source":{"type":"string"},"collection":{"type":"string"},"id":{"type":"string"},"offset":{"type":"integer","minimum":0,"default":0},"limit":{"type":"integer","minimum":1,"maximum":50,"default":10}},"required":["source","collection"],"additionalProperties":false}"#)?,
-    ])?
-    let session = mcp.Session.new(mcp.Session.Config.new("lifelake", "0.1.0"), move catalog)?
+    let catalog = mcp.Catalog.new(tools: move tools)?
+    let session = mcp.Session.new(mcp.Session.Config.new("lifelake", "0.2.0"), move catalog)?
     let runner = mcp.stdio.Runner.new()
     while runner.next(mut session)? is .Some(event) {
         if move event is .CallTool(call) {
-            let result = try { dispatch(config, call)? } catch {
+            let result = try {
+                if read_config(path)? != gateway.config {
+                    fail Invalid { reason: "Sources changed. Restart the MCP session." }
+                }
+                mcp.Tool.Result.text(invoke(path, gateway, call.name, call.arguments_raw)?)
+            } catch {
                 Invalid { reason } => mcp.Tool.Result.error(move reason),
-                std.json.Bad { .. } => mcp.Tool.Result.error("Invalid arguments"),
-                mcp.Error { .. } => mcp.Tool.Result.error("Cannot format result"),
-                std.sys.IoError { .. } => mcp.Tool.Result.error("Cannot open database lock"),
-                e => mcp.Tool.Result.error("Database read failed: $e"),
+                std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => mcp.Tool.Result.error("Cannot read the current configuration."),
             }
             let _ = session.reply_tool(call.id, move result)
         }

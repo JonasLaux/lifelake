@@ -2,8 +2,9 @@ namespace lifelake
 
 @derive(std.Json)
 @std.Json(deny_unknown_fields)
-priv struct SyncRequest {
-    source: str
+priv struct ToolRequest {
+    name: str
+    arguments: std.json.Value
 }
 
 @derive(std.Json)
@@ -11,27 +12,6 @@ priv struct SyncRequest {
 priv struct SaveRequest {
     previous: Config
     config: Config
-}
-
-@derive(std.Json)
-priv struct AdminState {
-    config: Config
-    missing: Map<str, Vec<str>>
-    collections: Vec<Summary>
-}
-
-priv fn missing_env(config: Config) -> Map<str, Vec<str>> needs { std.sys.Env } {
-    let missing = Map.new<str, Vec<str>>()
-    for name in config.sources.keys_view() {
-        let .Some(source) = config.sources.get_view(name) else { continue }
-        let names = Vec.new<str>()
-        for variable in source.env {
-            let key = variable.clone()
-            if std.sys.Env.var(key) is .None { names.push(key) }
-        }
-        missing.insert(name.clone(), move names)
-    }
-    missing
 }
 
 priv fn admin_config(path: str) -> Config needs { std.sys.Fs } fails { Invalid } {
@@ -47,6 +27,7 @@ priv fn admin_config(path: str) -> Config needs { std.sys.Fs } fails { Invalid }
 priv fn save_config(path: str, move request: SaveRequest) -> Config
     needs { std.sys.Fs }
     fails { Invalid } {
+    request.config.refresh_seconds = .None
     validate_config(request.config)?
     let lock = try { std.sys.Fs.lock_path(path)? } catch {
         e => fail Invalid { reason: "Cannot lock the configuration" },
@@ -64,47 +45,22 @@ priv fn save_config(path: str, move request: SaveRequest) -> Config
 }
 
 priv fn admin_action(path: str, action: str, body: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
     fails { Invalid } {
     let config = match action {
         "save" => {
-            let request = try { std.json.decode<SaveRequest>(body)? } catch {
-                e => fail Invalid { reason: "Save expects previous and config objects" },
-            }
+            let request = std.json.decode<SaveRequest>(body) ?? fail Invalid { reason: "Save expects previous and config objects." }
             save_config(path, move request)?
         }
-        "state" | "records" | "sync" => admin_config(path)?,
-        _ => fail Invalid { reason: "Unknown admin action" },
+        "state" | "call" => admin_config(path)?,
+        _ => fail Invalid { reason: "Unknown admin action." },
     }
-    let missing = missing_env(config)
-    if action == "state" && config.sources.is_empty() {
-        return std.json.encode(AdminState { config, missing, collections: [] })
+    let gateway = discover(path, move config)
+    if action == "call" {
+        let request = std.json.decode<ToolRequest>(body) ?? fail Invalid { reason: "Expected a tool name and arguments." }
+        if !request.arguments.is_object() { fail Invalid { reason: "Tool arguments must be a JSON object." } }
+        let result = invoke(path, gateway, request.name, request.arguments.encode())?
+        return std.json.format_pretty(result) ?? fail Invalid { reason: "Invalid JSON result." }
     }
-    try {
-        let prepared = settings_from_config(path, config, false)?
-        if action != "records" { initialize(prepared.database)? }
-        if action == "sync" {
-            let request = try { std.json.decode<SyncRequest>(body)? } catch {
-                e => fail Invalid { reason: "Sync expects a source name" },
-            }
-            if missing.get_view(request.source) is .Some(keys) && !keys.is_empty() {
-                fail Invalid { reason: "Set the missing environment variables before syncing." }
-            }
-            sync_source(prepared, request.source)?
-        }
-        let lock = std.sys.Fs.lock_path(prepared.database, .Shared)?
-        defer { std.sys.Fs.Lock.release(move lock) }
-        let db = bsqlite.Database.open(prepared.database)?
-        defer { bsqlite.Database.close(move db) }
-        if action == "records" {
-            let query = try { std.json.decode<Query>(body)? } catch {
-                e => fail Invalid { reason: "Records expects a source and collection" },
-            }
-            return std.json.encode(records(mut db, prepared, query)?)
-        }
-        std.json.encode(AdminState { config, missing, collections: collections(mut db, prepared)? })
-    } catch {
-        Invalid { reason } => fail Invalid { reason },
-        e => fail Invalid { reason: "Cannot open the local archive. Check permissions in the config directory." },
-    }
+    std.json.encode(gateway)
 }

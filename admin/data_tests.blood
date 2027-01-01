@@ -1,17 +1,5 @@
 namespace lifelake
 
-test "missing environment state contains names but never values" {
-    provide { std.sys.Env.Test } {
-        std.sys.Env.Test.set("LIFELAKE_PRESENT", "redacted-value")
-        let config = std.json.decode<Config>(r#"{"sources":{"one":{"command":"read","env":["LIFELAKE_PRESENT","LIFELAKE_MISSING"]}}}"#)?
-        let missing = missing_env(config)
-        let names = missing.get("one")?
-        assert names.len() == 1
-        assert names[0] == "LIFELAKE_MISSING"
-        assert !names[0].contains("redacted-value")
-    }
-}
-
 test "stale config cannot overwrite the current file" {
     provide { std.sys.MemFs } {
         let path = "/lifelake.json"
@@ -32,16 +20,16 @@ test "stale config cannot overwrite the current file" {
     }
 }
 
-test "state initializes the archive and returns safe summaries" {
-    provide { std.sys.Host } {
-        let temp = std.r#test.TempDir.new()?
-        defer { std.r#test.TempDir.close(move temp) ?? () }
-        let path = temp.join("lifelake.json")?
-        std.sys.write_text(path, r#"{"sources":{"one":{"command":"read","env":["LIFELAKE_MISSING"]}}}"#)?
+test "admin discovery omits environment values and writes no archive" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test } {
+        std.sys.Env.Test.set("ALLOW", "never-shown")
+        let path = "/lifelake.json"
+        std.sys.write_text(path, r#"{"sources":{"one":{"command":"read","env":["ALLOW","ABSENT"]}},"refresh_seconds":3600}"#)?
         let state = admin_action(path, "state", "{}")?
-        assert state.contains("LIFELAKE_MISSING")
-        assert state.contains("\"collections\":[]")
-        assert std.sys.Fs.exists(temp.join(".lifelake/records.sqlite")?)?
+        assert state.contains("ABSENT")
+        assert !state.contains("never-shown")
+        assert !state.contains("refresh_seconds")
+        assert !std.sys.Fs.exists("/.lifelake")?
     }
 }
 

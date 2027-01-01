@@ -1,5 +1,4 @@
 {
-  "refresh_seconds": 3600,
   "sources": {
     "hevy": {
       "command": "./examples/hevy/hevy",

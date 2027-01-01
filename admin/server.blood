@@ -7,7 +7,7 @@ priv fn authorized(origin: str, bearer: str, key: str) -> bool {
 }
 
 priv layer Admin(move path: str, move assets: str, move key: str): http.App
-    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
         b.add(.Get, "/style.css", 1)?

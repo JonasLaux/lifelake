@@ -15,3 +15,5 @@
 /lifelake-admin
 .env.*
 /export-notes
+/clock
+/clock.tools.json

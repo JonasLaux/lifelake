@@ -2,16 +2,12 @@
 
 const $ = id => document.getElementById(id);
 const paths = {
-  settings:'M10 3h4l.6 2.4 2 .9L19 5l2 3.5-2 1.8v3.4l2 1.8-2 3.5-2.4-1.3-2 .9L14 21h-4l-.6-2.4-2-.9L5 19l-2-3.5 2-1.8v-3.4L3 8.5 5 5l2.4 1.3 2-.9z M15 12a3 3 0 1 1-6 0 3 3 0 1 1 6 0',
   search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0 M16 16l5 5',
   plus:'M5 12h14 M12 5v14', close:'M6 6l12 12M18 6 6 18', right:'m9 6 6 6-6 6',
-  sync:'M3 3v6h6 M3 9a9.5 9.5 0 0 1 17-2 M21 21v-6h-6 M21 15a9.5 9.5 0 0 1-17 2',
+  play:'M6 4v16l13-8z', code:'m7 7-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16',
   edit:'M4 16 16 4q2-2 4 0t0 4L8 20l-5 1z M14 6l4 4',
-  clock:'M21 12a9 9 0 1 1-18 0 9 9 0 1 1 18 0 M12 7v5l3 2',
   terminal:'m4 6 6 6-6 6 M12 18h8', refresh:'M20 5v5h-5 M20 10a8.5 8.5 0 1 0-.9 6',
   key:'M21 8a5 5 0 1 0-9.6 2L3 18.5V22h4v-3h3v-3h2l2.5-2.5A5 5 0 0 0 21 8Z M17 7h.1',
-  archive:'M3 6a9 3.5 0 0 0 18 0 9 3.5 0 0 0-18 0v12a9 3.5 0 0 0 18 0V6M3 12a9 3.5 0 0 0 18 0',
-  collection:'m12 3 10 5-10 5L2 8z M2 12l10 5 10-5 M2 16l10 5 10-5',
   plug:'m14 4 6 6 M16 6l4-4 M8 10l6 6 M6 12 4 14a4 4 0 0 0 6 6l2-2 M3 21l2-2 M10 12l3-3 M12 14l3-3 M12 6l2-2 6 6-2 2'
 };
 function icon(name) {
@@ -38,22 +34,21 @@ if (location.hash) {
 }
 const key = sessionStorage.getItem('lifelake');
 window.onhashchange = () => { if (location.hash) location.reload(); };
-let state, active, mode, currentCollection, offset;
-const batch = 10;
+let state, active, mode, running;
 const names = () => Object.keys(state.config.sources);
 function problem(title, description) {
   $('problem').hidden = false;
   $('workspace').hidden = true;
-  $('add').disabled = $('settings').disabled = true;
+  $('add').disabled = $('refresh').disabled = true;
   $('problemTitle').textContent = title;
   $('problemText').textContent = description;
   $('connection').replaceChildren(el('i','','dot warn'),'Disconnected');
   document.querySelectorAll('dialog[open]').forEach(node => node.close());
 }
-async function request(action, body = {}) {
+async function request(action, body = {}, signal) {
   const res = await fetch('/api/' + action, {
     method:'POST', headers:{'Content-Type':'application/json',Authorization:'Bearer ' + key},
-    body:JSON.stringify(body)
+    cache:'no-store', signal, body:typeof body === 'string' ? body : JSON.stringify(body)
   });
   if (res.status === 403) {
     sessionStorage.removeItem('lifelake');
@@ -61,17 +56,15 @@ async function request(action, body = {}) {
     throw Error('Session expired');
   }
   if (!res.ok) throw Error(await res.text() || 'The server could not complete this action.');
-  return res.json();
+  return action === 'call' ? res.text() : res.json();
 }
-function feedback(message, error = false) {
+function feedback(message) {
   $('feedback').textContent = message;
   $('feedback').hidden = !message;
-  $('feedback').classList.toggle('error',error);
 }
 function status(name) {
-  if (state.missing[name]?.length) return ['warn','Needs setup'];
-  if (state.collections.some(c => c.source === name)) return ['ok','Synced'];
-  return ['','Not synced yet'];
+  const {problem,missing} = state.connections[name];
+  return problem || missing.length ? ['warn','Needs setup'] : ['ok','Configured'];
 }
 function sourceList() {
   $('sources').replaceChildren();
@@ -91,18 +84,12 @@ function sourceList() {
   }
   if (!$('sources').childElementCount) $('sources').append(el('p','No sources match your search.'));
 }
-function interval(seconds) {
-  for (const [unit,n] of [['day',86400],['hour',3600],['minute',60],['second',1]]) {
-    if (seconds % n === 0) return seconds/n + ' ' + unit + (seconds === n ? '' : 's');
-  }
-}
 function select(name) {
   active = name;
   feedback('');
   $('detail').hidden = false;
   $('welcome').hidden = !!name;
   for (const id of ['chooser','status','sourceActions','metadata','library']) $(id).hidden = !name;
-  $('settings').disabled = !name;
   if (!name) {
     $('name').textContent = 'Connect your first source';
     $('setup').hidden = true;
@@ -110,35 +97,28 @@ function select(name) {
   }
   sourceList();
   const source = state.config.sources[name];
-  const missing = state.missing[name] || [];
-  const collections = state.collections.filter(c => c.source === name);
+  const {tools,missing,problem} = state.connections[name];
   const [cls,label] = status(name);
   $('name').textContent = name;
   $('status').className = cls;
   $('status').replaceChildren(el('i','','dot'),label);
-  $('setup').hidden = !missing.length;
-  $('setup').querySelector('h3').textContent = missing.length > 1 ? 'Missing environment variables' : 'Missing environment variable';
-  $('hint').textContent = 'Set ' + missing.join(', ') + ' before syncing.';
-  $('sync').disabled = missing.length > 0;
+  $('setup').hidden = cls === 'ok';
+  $('setupTitle').textContent = problem ? 'Connector unavailable' : 'Missing environment variables';
+  $('hint').textContent = problem || 'Set ' + missing.join(', ') + ' before running a tool.';
   $('command').textContent = source.command;
-  $('interval').textContent = interval(state.config.refresh_seconds);
-  const last = collections.map(c => c.synced_at).sort().at(-1);
-  $('last').textContent = last ? new Date(last).toLocaleString(undefined,{dateStyle:'medium',timeStyle:'short'}) : 'Never';
-  $('count').textContent = collections.length;
-  $('collections').replaceChildren();
-  for (const c of collections) {
+  $('env').textContent = source.env.join(', ') || 'None required';
+  $('count').textContent = tools.length;
+  $('tools').replaceChildren();
+  for (const tool of tools) {
     const row = el('button');
-    row.append(icon('collection'),el('span',c.collection,'label'),
-      el('span',c.count.toLocaleString() + (c.count === 1 ? ' record' : ' records'),'number'),icon('right'));
-    row.onclick = () => { currentCollection = c; $('viewer').showModal(); page(0); };
-    $('collections').append(row);
+    const copy = el('span');
+    const fullName = name + '.' + tool.name;
+    copy.append(el('code',fullName), el('small',tool.description));
+    row.append(icon('code'),copy,icon('right'));
+    row.onclick = () => openTool(fullName,tool,cls === 'ok');
+    $('tools').append(row);
   }
-  if (!collections.length) {
-    const empty = el('div','','empty');
-    empty.append(icon('archive'),el('h3','No collections yet'),
-      el('p',missing.length ? 'Finish setup and sync this source to see its records.' : 'Run a sync to load records from this source.'));
-    $('collections').append(empty);
-  }
+  if (!tools.length) $('tools').append(el('p','Check the manifest and reload to see tools.'));
 }
 async function reload() {
   if (!key) return problem('Open your private admin link','Start lifelake-admin and open the full link printed in your terminal.');
@@ -148,7 +128,7 @@ async function reload() {
     $('connection').replaceChildren(el('i','','dot ok'),'Local');
     $('problem').hidden = true;
     $('workspace').hidden = false;
-    $('settings').disabled = $('add').disabled = false;
+    $('refresh').disabled = $('add').disabled = false;
     select(names().includes(active) ? active : names()[0]);
   } catch (e) {
     if ($('problem').hidden) problem('Cannot load sources',e.message);
@@ -158,55 +138,34 @@ $('filter').oninput = () => { if (state) sourceList(); };
 $('mobile').onchange = e => select(e.target.value);
 $('reload').onclick = () => location.reload();
 $('refresh').onclick = reload;
-$('sync').onclick = async () => {
-  const source = active;
-  feedback('');
-  $('sync').setAttribute('aria-busy','true');
-  $('sync').lastElementChild.textContent = 'Syncing…';
-  $('workspace').inert = $('settings').disabled = $('add').disabled = true;
-  try {
-    state = await request('sync',{source});
-    select(source);
-    feedback('Sync complete.');
-  } catch (e) { feedback(e.message,true); }
-  finally {
-    $('sync').removeAttribute('aria-busy');
-    $('sync').lastElementChild.textContent = 'Sync now';
-    $('workspace').inert = false;
-    $('settings').disabled = $('add').disabled = !$('problem').hidden;
-    $('sync').focus();
-  }
-};
-
 function openForm(next) {
   mode = next;
   const source = state.config.sources[active];
   const editing = mode === 'edit' || mode === 'add';
-  $('modalTitle').textContent = {edit:'Edit source',add:'Add source',settings:'Settings',help:'Set up this source',remove:'Remove source?'}[mode];
+  $('modalTitle').textContent = {edit:'Edit source',add:'Add source',help:'Set up this source',remove:'Remove source?'}[mode];
   $('sourceFields').hidden = !editing;
-  $('schedule').hidden = mode !== 'settings';
-  $('seconds').disabled = $('schedule').hidden;
-  $('seconds').value = state.config.refresh_seconds;
   $('sourceName').disabled = $('executable').disabled = $('variables').disabled = !editing;
   $('sourceName').value = mode === 'add' ? '' : active;
   $('sourceName').readOnly = mode === 'edit';
   $('executable').value = mode === 'add' ? '' : source.command;
   $('variables').value = mode === 'add' ? '' : (source.env || []).join(', ');
-  $('remove').hidden = mode !== 'edit' || names().length === 1;
+  $('remove').hidden = mode !== 'edit';
   $('formError').hidden = true;
-  $('save').textContent = {edit:'Save changes',add:'Add source',settings:'Save changes',help:'Done',remove:'Remove source'}[mode];
+  $('save').textContent = {edit:'Save changes',add:'Add source',help:'Done',remove:'Remove source'}[mode];
   $('save').classList.toggle('danger', mode === 'remove');
   $('help').replaceChildren();
   if (mode === 'help') {
-    $('help').append(el('p','Set these environment variables for both the admin app and your MCP client.'),
-      el('code',state.missing[active].join(', ')),
-      el('p','Restart both processes, open the new private link and select Sync now. Keep values out of the configuration file.'));
+    const {missing,problem} = state.connections[active];
+    if (problem) $('help').append(el('p',problem),el('code',source.command + '.tools.json'),
+      el('p','Place the tool manifest beside the executable and select Reload. Each tool needs a name, description and inputSchema.'));
+    if (missing.length) $('help').append(el('p','Set these environment variables for the admin app and your MCP client.'),
+      el('code',missing.join(', ')),el('p','Restart both processes to pick up the values. Keep them out of the config file.'));
   } else if (mode === 'remove') {
-    $('help').append(el('p','Removing ' + active + ' stops future syncs and hides its records from new MCP sessions. The local archive stays on disk.'));
+    $('help').append(el('p','Remove ' + active + ' from the gateway? The connector and its data at the source will stay intact.'));
   }
   if (!$('modal').open) $('modal').showModal();
 }
-for (const [id,form] of Object.entries({add:'add',edit:'edit',settings:'settings',guide:'help',remove:'remove'})) {
+for (const [id,form] of Object.entries({add:'add',edit:'edit',guide:'help',remove:'remove'})) {
   $(id).onclick = () => openForm(form);
 }
 document.querySelectorAll('.close').forEach(button => button.onclick = () => button.closest('dialog').close());
@@ -216,8 +175,7 @@ $('form').onsubmit = async e => {
   const config = structuredClone(state.config);
   let name = active;
   try {
-    if (mode === 'settings') config.refresh_seconds = $('seconds').valueAsNumber;
-    else if (mode === 'remove') {
+    if (mode === 'remove') {
       delete config.sources[name];
       name = Object.keys(config.sources)[0];
     } else {
@@ -241,30 +199,60 @@ $('form').onsubmit = async e => {
   } finally { $('save').disabled = false; }
 };
 
-async function page(start) {
-  const c = currentCollection;
-  offset = start;
-  $('collection').textContent = c.collection;
-  $('page').textContent = 'Loading…';
-  $('prev').disabled = $('next').disabled = true;
-  $('records').replaceChildren();
-  try {
-    const rows = await request('records',{source:c.source,collection:c.collection,offset,limit:batch});
-    if (c !== currentCollection || start !== offset) return;
-    for (const row of rows) {
-      const entry = el('details');
-      entry.open = !$('records').childElementCount;
-      entry.append(el('summary',row.id),el('pre',JSON.stringify(row.data,null,2)));
-      $('records').append(entry);
-    }
-    $('page').textContent = rows.length ? (start+1) + '–' + (start+rows.length) + ' of ' + c.count : 'No records';
-    $('prev').disabled = !start;
-    $('next').disabled = start + rows.length >= c.count || !rows.length;
-    $('viewer').scrollTop = 0;
-  } catch (e) { $('page').textContent = e.message; }
+function openTool(name,tool,ready) {
+  $('toolName').textContent = name;
+  $('description').textContent = tool.description;
+  $('schema').open = false;
+  $('schema').querySelector('pre').textContent = JSON.stringify(tool.inputSchema,null,2);
+  const fields = Object.entries(tool.inputSchema.properties || {});
+  const defaults = fields.filter(([,v]) => v && typeof v === 'object' && 'default' in v);
+  $('args').value = JSON.stringify(Object.fromEntries(defaults.map(([k,v]) => [k,v.default])),null,2);
+  $('notice').textContent = ready ? 'Calls the source now. Closing clears the result.' : 'Finish source setup to run this tool.';
+  $('run').disabled = !ready;
+  $('viewer').showModal();
 }
-$('prev').onclick = () => page(offset-batch);
-$('next').onclick = () => page(offset+batch);
+function clearResult() {
+  $('result').textContent = $('runError').textContent = '';
+  $('response').hidden = $('runError').hidden = true;
+}
+$('viewer').onclose = () => {
+  running?.abort();
+  $('args').value = '';
+  clearResult();
+};
+$('runner').onsubmit = async event => {
+  event.preventDefault();
+  clearResult();
+  const controller = new AbortController();
+  running = controller;
+  try {
+    let args;
+    try { args = JSON.parse($('args').value); } catch { throw Error('Enter valid JSON. Use {} for no arguments.'); }
+    if (!args || Array.isArray(args) || typeof args !== 'object') throw Error('Enter a JSON object.');
+    $('run').disabled = true;
+    $('run').setAttribute('aria-busy','true');
+    $('run').lastElementChild.textContent = 'Running…';
+    // Keep numeric IDs intact even when they exceed JavaScript's safe integer range.
+    const body = `{"name":${JSON.stringify($('toolName').textContent)},"arguments":${$('args').value}}`;
+    const result = await request('call',body,controller.signal);
+    if (!controller.signal.aborted) {
+      $('response').hidden = false;
+      $('result').textContent = result;
+    }
+  } catch (e) {
+    if (!controller.signal.aborted) {
+      $('runError').textContent = e.message;
+      $('runError').hidden = false;
+    }
+  } finally {
+    if (running === controller) {
+      $('run').disabled = false;
+      $('run').removeAttribute('aria-busy');
+      $('run').lastElementChild.textContent = 'Run tool';
+      running = null;
+    }
+  }
+};
 reload();
 
 // Draw once at pixel-art resolution, with a fixed sky and shoreline across reloads.

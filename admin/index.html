@@ -18,7 +18,7 @@
       </svg>LifeLake
     </div>
     <div class="actions"><span id="connection"><i class="dot"></i>Connecting</span>
-      <button id="settings" class="quiet" disabled><i data-icon="settings"></i>Settings</button>
+      <button id="refresh" class="quiet" title="Reread source configuration and tool manifests" disabled><i data-icon="refresh"></i>Reload</button>
     </div>
   </div></header>
   <main class="wrap">
@@ -38,29 +38,26 @@
           <div class="identity">
             <h2 id="name"></h2>
             <span id="status"></span>
-            <p id="welcome" hidden>Choose Add source to connect a local executable. LifeLake will store its records on this computer.</p>
+            <p id="welcome" hidden>Add a local connector to make its tools available to your agent.</p>
             <div id="sourceActions" class="actions">
-              <button id="sync"><i data-icon="sync"></i><span>Sync now</span></button>
-              <button id="edit" class="quiet"><i data-icon="edit"></i>Edit</button>
+              <button id="edit"><i data-icon="edit"></i>Edit source</button>
             </div>
           </div>
         </div>
         <div id="feedback" role="status" hidden></div>
         <section id="setup" hidden>
           <i data-icon="key"></i>
-          <div><h3>Environment variable missing</h3><p id="hint"></p></div>
+          <div><h3 id="setupTitle"></h3><p id="hint"></p></div>
           <button class="quiet" id="guide">Setup help<i data-icon="right"></i></button>
         </section>
         <dl id="metadata">
           <div><dt><i data-icon="terminal"></i>Executable</dt><dd><code id="command"></code></dd></div>
-          <div><dt><i data-icon="clock"></i>Refresh interval</dt><dd id="interval"></dd></div>
-          <div><dt><i data-icon="sync"></i>Last record sync</dt><dd id="last"></dd></div>
+          <div><dt><i data-icon="key"></i>Environment</dt><dd><code id="env"></code></dd></div>
         </dl>
         <section class="library" id="library">
-          <div class="bar"><h2>Collections <span id="count"></span></h2>
-            <button id="refresh" class="quiet" title="Reload local data"><i data-icon="refresh"></i>Refresh</button>
-          </div>
-          <div id="collections"></div>
+          <div class="bar"><h2>MCP tools <span id="count"></span></h2></div>
+          <p>Each call goes straight to the source. LifeLake keeps no copy of the result.</p>
+          <div id="tools"></div>
         </section>
       </article>
     </div>
@@ -71,13 +68,9 @@
       <div id="sourceFields">
         <label>Source name<input id="sourceName" required autocomplete="off" placeholder="journal"></label>
         <label>Executable path<input id="executable" required autocomplete="off" placeholder="./connectors/journal" spellcheck="false"></label>
-        <p>Use a trusted executable. It runs with your permissions. Relative paths start at the config directory.</p>
+        <p>Use a trusted executable with a matching .tools.json file. It runs with your permissions. Paths start at the config directory.</p>
         <label>Environment variable names<input id="variables" autocomplete="off" spellcheck="false" placeholder="JOURNAL_KEY, JOURNAL_USER"></label>
         <p>Enter names separated by commas. Keep secret values out of this form.</p>
-      </div>
-      <div id="schedule">
-        <label>Refresh interval in seconds<input type="number" id="seconds" min="1" max="9223372036" required></label>
-        <p>The MCP server runs all sources on startup, then waits this long between rounds. The admin app only syncs on request.</p>
       </div>
       <div id="help"></div>
       <p class="error" role="alert" id="formError" hidden></p>
@@ -88,10 +81,19 @@
       </div>
     </form>
   </dialog>
-  <dialog id="viewer" aria-labelledby="collection">
-    <div class="bar"><h2 id="collection"></h2><button class="quiet close" aria-label="Close"><i data-icon="close"></i></button></div>
-    <div id="records"></div>
-    <div class="bar pager"><button id="prev">Previous</button><span id="page" role="status"></span><button id="next">Next</button></div>
+  <dialog id="viewer" aria-labelledby="toolName">
+    <div class="bar"><h2 id="toolName"></h2><button class="quiet close" aria-label="Close"><i data-icon="close"></i></button></div>
+    <p id="description"></p>
+    <details id="schema"><summary>Input schema</summary><pre></pre></details>
+    <form id="runner" autocomplete="off">
+      <label>Arguments (JSON)<textarea id="args" rows="5" spellcheck="false" required></textarea></label>
+      <p class="error" id="runError" role="alert" hidden></p>
+      <div class="bar foot">
+        <p id="notice"></p>
+        <button id="run" class="primary"><i data-icon="play"></i><span>Run tool</span></button>
+      </div>
+    </form>
+    <section id="response" hidden><h3 role="status">Live result</h3><pre id="result"></pre></section>
   </dialog>
 </body>
 </html>

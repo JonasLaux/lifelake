@@ -1,36 +1,50 @@
 # LifeLake
 
-LifeLake is a local MCP server for personal data. It runs small programs you choose, stores their output in SQLite, and gives your agent three read-only tools to explore it.
+LifeLake is a local MCP gateway. Give your agent one server and plug in the sources you want it to read.
 
-The [Hevy connector](examples/hevy/main.blood) fetches workouts. A shell script can do the same for your notes. Both can run under one MCP server, and each keeps its own data format.
+When an agent calls `hevy.list_workouts`, LifeLake starts the Hevy connector. The connector fetches one page from Hevy and returns it to the agent. Ask again and you get a fresh request. If Hevy is offline, you get an error.
 
-![LifeLake showing a journal source and its collections using sample data](docs/admin.png)
+LifeLake saves connector settings only. It has no database, response cache or background sync.
 
-## Try it without an API key
+![LifeLake showing the two tools declared by the Hevy connector](docs/admin.png)
 
-Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). From a fresh checkout, build the MCP server and the optional browser UI.
+## Try it without an account
+
+Install [Blood 0.0.28](https://github.com/anomalyco/blood/releases/tag/v0.0.28). From the repository root, build the gateway and the optional browser admin.
 
 ```sh
 blood build -o lifelake
 blood build lifelake.admin.main -o lifelake-admin
 ```
 
-Here's a complete connector. It prints a single note every time it runs.
+Here's a complete connector for a Unix machine. It reads the system clock.
 
 ```sh
-cat > export-notes <<'SH'
+cat > clock <<'SH'
 #!/bin/sh
-echo '{"collection":"notes","id":"n1","data":{"title":"Field notes","tags":["ideas"]}}'
+[ "$LIFELAKE_TOOL" = now ] && [ "$LIFELAKE_ARGUMENTS" = '{}' ] || exit 2
+/bin/date -u '+{"utc":"%Y-%m-%dT%H:%M:%SZ"}'
 SH
-chmod +x export-notes
+chmod +x clock
+
+cat > clock.tools.json <<'JSON'
+[
+  {
+    "name": "now",
+    "description": "Get the current UTC time.",
+    "inputSchema": { "type": "object", "additionalProperties": false }
+  }
+]
+JSON
+
 ./lifelake-admin
 ```
 
-Open the private link printed in your terminal. Choose **Add source**, name it `journal`, and enter `./export-notes` as the executable. Leave the environment field empty. Save, click **Sync now**, and open **notes** to see the record.
+Open the private link printed in your terminal. Choose **Add source**, name it `clock`, enter `./clock` as the executable and leave the environment field empty. Open **clock.now** and click **Run tool**. Wait a second and run it again to see the time change.
 
-Change the title in the script and sync again. You'll still have one note. LifeLake updates records by source, collection and ID. If a later run omits a record, the saved copy stays.
+You can close the admin now. The gateway runs independently.
 
-## Connect an agent
+## Connect your agent
 
 Register the absolute path to `lifelake` as a stdio MCP server. For clients that use `mcpServers`, the entry looks like this.
 
@@ -42,54 +56,53 @@ Register the absolute path to `lifelake` as a stdio MCP server. For clients that
 }
 ```
 
-Try asking *“Which notes in my journal are tagged ideas?”* The agent can discover the collection, inspect a sample, then read the records and filter them itself.
+Ask your agent to call `clock.now`. LifeLake reads the tool definitions at startup and only runs an executable when someone calls one of its tools. Restart the MCP session after changing sources or tool definitions.
 
-| Tool | What it returns |
-| --- | --- |
-| `list_collections()` | Source, collection, record count and most recent record sync |
-| `describe_collection(source, collection)` | One sample and its top-level fields |
-| `read_records(source, collection, id?, offset?, limit?)` | Records in ID order, optionally filtered by exact ID. Pages default to 10 records, up to 50. |
+## Add Hevy
 
-The MCP server syncs sources in sequence at startup, then waits an hour between rounds by default. Reads use the local archive, so they still work if a source goes offline. The admin app can stay closed.
-
-## Use Hevy
-
-Build the [example](examples/hevy/) and get a [Hevy API key](https://developers.hevy.com/authentication).
+Build the [connector](examples/hevy/main.blood) and get a [Hevy API key](https://developers.hevy.com/authentication).
 
 ```sh
 (cd examples/hevy && blood build -o hevy)
 ```
 
-Add a source named `hevy` with executable `./examples/hevy/hevy` and environment variable name `HEVY_API_KEY`. Supply the value to the process that runs the sync. Set it in your MCP client's environment for scheduled syncs and in the admin app's environment for manual syncs.
+Set `HEVY_API_KEY` in the environment your MCP client gives LifeLake. To try the tools in the admin, start it with that variable set too. The config stores the variable name only.
 
-The connector fetches every page of workouts on each run. Each record uses the workout ID and retains the original workout object.
+Add the source in the admin or use [lifelake.example.json](lifelake.example.json) as your starting config.
+
+| Tool | Example arguments | Live result |
+| --- | --- | --- |
+| `hevy.list_workouts` | `{"page":1,"pageSize":5}` | One [page of workouts](https://developers.hevy.com/docs), up to 10 per call |
+| `hevy.get_workout` | `{"id":"…"}` | One workout by ID from the list |
 
 ## Write a connector
 
-LifeLake runs an executable directly, with no arguments. Write one UTF-8 JSON object per line to stdout. Use nonempty strings for `collection` and `id`, and a JSON object for `data`. Send diagnostics to stderr.
+Pair an executable with a file named `<executable>.tools.json`. The [Hevy manifest](examples/hevy/hevy.tools.json) shows how to declare multiple tools. The source name comes from config, so two accounts can use the same executable under different names.
 
-A malformed record, nonzero exit, timeout (120 seconds) or output above 64 MiB rejects the whole batch for that source. The previous records remain available.
+1. Declare each tool's name, description and object input schema. Use letters, digits, underscores or hyphens in source and tool names.
+2. On each call, LifeLake runs the executable once with no arguments. It supplies `LIFELAKE_TOOL` (the name after the dot), `LIFELAKE_ARGUMENTS` (a JSON object) and the environment variables listed for that source.
+3. Validate the arguments in the connector. Write one UTF-8 JSON value to stdout and exit zero. Exit 2 for invalid arguments or another nonzero code for a failed request. LifeLake discards stderr.
 
-The admin edits `lifelake.json` beside the binary. You can also edit it by hand. Here's the config for both examples.
+Arguments are limited to 64 KiB, connector output to 8 MiB and runtime to 120 seconds.
+
+## What stays on disk
+
+The admin edits `lifelake.json` beside the binary. Paths resolve relative to the config file. Set `LIFELAKE_CONFIG` in both processes to use a different file.
 
 ```json
 {
-  "refresh_seconds": 3600,
   "sources": {
-    "journal": { "command": "./export-notes" },
+    "clock": { "command": "./clock" },
     "hevy": { "command": "./examples/hevy/hevy", "env": ["HEVY_API_KEY"] }
   }
 }
 ```
 
-Paths resolve relative to the config file. Set `LIFELAKE_CONFIG` to use another file. Restart running MCP sessions after changing the config.
+LifeLake never writes tool arguments or results to disk. Your MCP client, connectors and providers may keep their own history.
 
-## What has access
+Only install trusted, read-only connectors. They run with your OS permissions, and every connected agent can call every configured tool. The admin listens on `127.0.0.1:7463`. Keep its launch link private because it allows local programs to be configured and run.
 
-- **Connectors** run with your OS permissions. LifeLake passes only the environment variables listed for each one. Review a connector before running it.
-- **Agents** can read every configured source. For separate archives, use configs in separate directories.
-- **The admin link** lets its holder read records and run local programs. Keep it private. The server listens on `127.0.0.1:7463` and creates a new link each time it starts.
-- **The archive** lives in `.lifelake/records.sqlite` beside the config and is unencrypted. Removing a source hides its records. Adding the same source name back makes them visible again.
+**Upgrading from the archive version?** Rebuild both binaries and your connectors. Replace JSON Lines exporters with the tool interface above. LifeLake ignores the old `refresh_seconds` setting and leaves any existing `.lifelake/records.sqlite` untouched.
 
 ## Tests
 

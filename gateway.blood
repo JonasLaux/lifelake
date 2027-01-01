@@ -1,0 +1,99 @@
+namespace lifelake
+
+@derive(std.Json)
+@std.Json(rename_all: "camelCase", deny_unknown_fields)
+priv struct Operation {
+    name: str
+    description: str
+    input_schema: std.json.Value
+}
+
+@derive(std.Json)
+priv struct Connection {
+    tools: Vec<Operation> = []
+    missing: Vec<str> = []
+    problem: str = ""
+}
+
+// Discovery only reads configuration and tool metadata. It never runs a connector.
+@derive(std.Json)
+priv struct Gateway {
+    config: Config
+    connections: Map<str, Connection>
+}
+
+priv fn executable(path: str, source: Source) -> str needs { std.sys.Fs } fails { Invalid } {
+    let resolved = std.sys.Fs.resolve(path) ?? fail Invalid { reason: "Cannot resolve config path." }
+    std.path.join(std.path.parent(resolved) ?? ".", source.command)
+}
+
+priv fn manifest(name: str, program: str) -> Vec<Operation> needs { std.sys.Fs } fails { Invalid } {
+    let raw = std.sys.Fs.read_text("$program.tools.json") ?? fail Invalid { reason: "Cannot read the .tools.json file beside the executable." }
+    let tools = std.json.decode<Vec<Operation>>(raw) ?? fail Invalid { reason: "Expected an array of tools with name, description and inputSchema." }
+    if tools.is_empty() { fail Invalid { reason: "Define at least one tool in the manifest." } }
+    let seen = Map.new<str, bool>()
+    for tool in tools {
+        if !valid_name(tool.name, false) || name.len() + tool.name.len() > 127 || seen.contains(tool.name) {
+            fail Invalid { reason: "Check for duplicate or invalid tool names in the manifest." }
+        }
+        seen.insert(tool.name.clone(), true)
+        if tool.description.trim().is_empty() { fail Invalid { reason: "Each tool needs a description." } }
+        let _ = mcp.Schema.parse(tool.input_schema.encode()) ?? fail Invalid { reason: "Each inputSchema must declare type object." }
+    }
+    tools
+}
+
+priv fn discover(path: str, move config: Config) -> Gateway needs { std.sys.Fs, std.sys.Env } {
+    let connections = Map.new<str, Connection>()
+    for name in config.sources.keys_view() {
+        let .Some(source) = config.sources.get_view(name) else { continue }
+        let info = Connection {}
+        for variable in source.env {
+            let key = variable.clone()
+            if (std.sys.Env.var(key) ?? "").trim().is_empty() { info.missing.push(move key) }
+        }
+        try {
+            let program = executable(path, source)?
+            info.tools = manifest(name, program)?
+            let stat = std.sys.Fs.stat(program) ?? fail Invalid { reason: "Executable not found. Check the path or build the connector." }
+            if stat.kind != .Symlink && (stat.kind != .File || (!(std.os.target() is .Windows) && (stat.mode & 0o111) == 0)) {
+                info.problem = "Check that the connector is an executable file."
+            }
+        } catch { Invalid { reason } => { info.problem = reason } }
+        connections.insert(name.clone(), move info)
+    }
+    Gateway { config, connections }
+}
+
+priv fn invoke(path: str, gateway: Gateway, name: str, arguments: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    fails { Invalid } {
+    let parts = std.text.split_once(name, ".") ?? fail Invalid { reason: "Unknown tool." }
+    let .Some(info) = gateway.connections.get_view(parts.before) else { fail Invalid { reason: "Unknown source." } }
+    if !info.problem.is_empty() { fail Invalid { reason: info.problem.clone() } }
+    let allowed = for tool in info.tools {
+        if tool.name == parts.after { break true }
+    } else { false }
+    if !allowed { fail Invalid { reason: "Unknown tool." } }
+    if arguments.len() > 65536 { fail Invalid { reason: "Tool arguments exceed 64 KiB." } }
+    let .Some(source) = gateway.config.sources.get_view(parts.before) else { fail Invalid { reason: "Unknown source." } }
+    let operation = parts.after
+    let env: Vec<str> = ["LIFELAKE_TOOL=$operation", "LIFELAKE_ARGUMENTS=$arguments"]
+    for variable in source.env {
+        let key = variable.clone()
+        let value = std.sys.Env.var(key) ?? ""
+        if value.trim().is_empty() { fail Invalid { reason: "Missing environment variable $key." } }
+        env.push("$key=$value")
+    }
+    let cmd = std.sys.command(executable(path, source)?)
+    cmd.env = .Some(move env)
+    cmd.timeout_ns = 120_000_000_000
+    let out = std.sys.run_bytes(cmd, 8 * 1024 * 1024) ?? fail Invalid { reason: "Cannot run connector. Check the executable and its permissions." }
+    if out.timed_out { fail Invalid { reason: "Connector timed out after 120 seconds." } }
+    if out.truncated { fail Invalid { reason: "Connector output exceeded 8 MiB." } }
+    if out.status == (std.sys.Exit.Code { code: 2 }) { fail Invalid { reason: "Connector rejected the arguments. Check the tool schema." } }
+    if out.status != (std.sys.Exit.Code { code: 0 }) { fail Invalid { reason: "Connector failed. Check source access and credentials." } }
+    let text = std.text.from_utf8(out.stdout) ?? fail Invalid { reason: "Expected UTF-8 output." }
+    let value = std.json.Value.parse(text) ?? fail Invalid { reason: "Expected a single JSON result from the connector." }
+    value.encode()
+}
