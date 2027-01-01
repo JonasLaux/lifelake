@@ -23,7 +23,7 @@ priv fn response(mut session: mcp.Session) -> http.Response {
 }
 
 priv fn handle_mcp_request(path: str, body: str, version: mcp.Version) -> http.Response
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client }
     fails { Invalid, mcp.Error } {
     let config = runtime_config(path)?
     let gateway = discover(path, move config)
@@ -52,7 +52,7 @@ priv fn handle_mcp_request(path: str, body: str, version: mcp.Version) -> http.R
 }
 
 priv fn handle_mcp(path: str, body: str, version: mcp.Version = .V2025_11_25) -> http.Response
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client } {
     try { handle_mcp_request(path, body, version)? } catch {
         Invalid { .. } | mcp.Error { .. } => http.Response.error_json(500, "server_error", "LifeLake could not process the MCP request.")
     }

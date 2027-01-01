@@ -46,13 +46,22 @@ pub fn main() -> u8 {
     provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
         let tool = std.sys.Env.var("LIFELAKE_TOOL") ?? ""
         let args = std.sys.Env.var("LIFELAKE_ARGUMENTS") ?? "{}"
-        try {
+        let issue = try {
             std.sys.Stdio.write_out(run(tool, args)?.encode())?
-            0
+            return 0
         } catch {
-            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); 2 }
-            e => { std.sys.Stdio.eprintln("Bluesky request failed"); 1 }
+            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); return 2 }
+            http.ClientError.Response { kind: .Status, status, .. } => "$status",
+            http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => "too-large",
+            http.ClientError.Response { .. } => "invalid-response",
+            http.ClientError.Request { kind: .Timeout { .. }, .. } => "timeout",
+            http.ClientError.Request { kind: .Dns { .. }, .. } => "dns",
+            http.ClientError.Request { kind: .Tls { .. }, .. } => "tls",
+            http.ClientError.Request { .. } => "network",
+            std.sys.IoError { .. } => return 1,
         }
+        std.sys.Stdio.write_out(issue) ?? return 1
+        3
     }
 }
 

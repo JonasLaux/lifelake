@@ -89,4 +89,16 @@ In the native admin you can also choose **Custom executable** and point to a pro
 
 1. LifeLake starts the program once per call, with no command-line arguments. It passes `LIFELAKE_TOOL` (the name after the dot), `LIFELAKE_ARGUMENTS` (a JSON object) and the variables listed for that source.
 2. Validate the arguments before making a read-only request. Write one UTF-8 JSON value to stdout and exit zero. LifeLake discards stderr.
-3. Exit 2 for invalid arguments or another nonzero code for a failed request. The gateway limits arguments to 64 KiB, output to 8 MiB and runtime to 120 seconds.
+3. Exit 2 for invalid arguments. For other failures, exit 3 with one of the values below on stdout, or exit 1 if you cannot classify the failure. LifeLake writes the diagnosis to the agent, admin and server stderr. It never echoes arbitrary error text.
+
+| Output with exit 3 | Meaning |
+| --- | --- |
+| `400`–`599` | HTTP status from the provider |
+| `credits-depleted` | The provider explicitly reported an empty credit balance with HTTP 402 |
+| `provider 401` | Example of a numeric application error inside a successful HTTP response |
+| `dns`, `tls`, `network`, `timeout` | Connection failure |
+| `invalid-header`, `invalid-response`, `too-large` | Invalid request header, unreadable response or response over the size limit |
+
+Use the [gateway's diagnostic list](../errors.blood) for the exact accepted codes. Keep provider error bodies, URLs, headers and credentials private.
+
+The gateway limits arguments to 64 KiB, output to 8 MiB and runtime to 120 seconds.

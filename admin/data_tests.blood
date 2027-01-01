@@ -21,7 +21,7 @@ test "stale config cannot overwrite the current file" {
 }
 
 test "admin discovery omits environment values and writes no archive" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, std.sys.Stdio.Capture, std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         std.sys.Env.Test.set("ALLOW", "never-shown")
         let path = "/lifelake.json"
         std.sys.write_text(path, r#"{"sources":{"one":{"command":"read","env":["ALLOW","ABSENT"]}},"refresh_seconds":3600}"#)?

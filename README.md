@@ -46,6 +46,16 @@ For OAuth, register an app with each provider you use. Copy the exact callback U
 
 LifeLake renews expiring tokens on the next tool call. **Disconnect** deletes the local connection. Revoke the grant in your provider account too if you want to end access there.
 
+### When a call fails
+
+The admin and the agent see the same explanation. For example, when X reports an empty API credit balance, LifeLake returns this message.
+
+```text
+x.list_posts failed. HTTP 402 Payment Required (credits-depleted). The provider's API credit balance is empty.
+```
+
+For admin and HTTP MCP calls, run `docker compose logs --tail 50 lifelake`. For stdio, check the MCP client's captured stderr. Failed calls log the tool name and a short diagnosis. LifeLake keeps arguments, results, provider response bodies and credentials out of these logs.
+
 ### What survives a restart
 
 - The Docker volume at `/data` holds `lifelake.json.vault`, an authenticated, encrypted file with source names and credentials. Keep the volume and the separate `LIFELAKE_MASTER_KEY` in `.env`. If you lose that key you must reconnect your accounts.

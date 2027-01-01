@@ -53,7 +53,7 @@ priv fn authorized(origin: str, bearer: str, server: Server, mcp_request: bool) 
 }
 
 priv layer Admin(move path: str, move assets: str, move server: Server): http.App
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, http.Client } {
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, std.sys.Stdio, http.Client } {
     let pending: std.sync.Shared<std.sync.Mutex<Pending>> = std.sync.Shared.new_mutex<Pending>(Pending {})
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
@@ -95,7 +95,12 @@ priv layer Admin(move path: str, move assets: str, move server: Server): http.Ap
                     }
                     http.Response.ok(move json).with_content_type("application/json")
                 } catch {
-                    Invalid { reason } => http.Response.text(400, move reason)
+                    Invalid { reason } => {
+                        if action == "connect" || action == "finish" || action == "disconnect" {
+                            std.sys.Stdio.eprintln("Connection $action failed. $reason")
+                        }
+                        http.Response.text(400, move reason)
+                    }
                 }
             })
         } else if req.route_id() == 4 || req.route_id() == 5 {

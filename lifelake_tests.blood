@@ -51,6 +51,24 @@ echo "$LIFELAKE_ARGUMENTS"
             assert catalog.body is .Text(text) && text.contains("one.read")
             let call = handle_mcp(path, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"one.read","arguments":{"q":"fresh"}}}"#)
             assert call.body is .Text(result) && result.contains("fresh")
+            std.sys.write_text(program, "#!/bin/sh\necho 402\necho private-diagnostic >&2\nexit 3\n")?
+            let denied = handle_mcp(path, r#"{"jsonrpc":"2.0","id":4,"method":"tools/call","params":{"name":"one.read","arguments":{}}}"#)
+            assert denied.body is .Text(error) && error.contains("HTTP 402 Payment Required") && error.contains("credits") && !error.contains("private-diagnostic")
+            let logged = std.sys.Stdio.Capture.stderr_text()?
+            assert logged.contains("one.read failed. HTTP 402 Payment Required") && !logged.contains("private-diagnostic")
+            std.sys.write_text(program, "#!/bin/sh\necho credits-depleted\nexit 3\n")?
+            let admin_error = try {
+                admin_action(path, "call", r#"{"name":"one.read","arguments":{"q":"private-input"}}"#)?
+            } catch { Invalid { reason } => reason }
+            assert admin_error.contains("one.read failed. HTTP 402") && admin_error.contains("credits-depleted")
+            assert std.sys.Stdio.Capture.stderr_text()?.contains(admin_error)
+            assert !std.sys.Stdio.Capture.stderr_text()?.contains("private-input")
+            for output in ["200", "999", "402 private-body"] {
+                std.sys.write_text(program, "#!/bin/sh\necho $output\nexit 3\n")?
+                assert try { let _ = invoke(path, gateway, "one.read", "{}")?; false } catch {
+                    Invalid { reason } => reason.contains("invalid diagnostic") && !reason.contains(output),
+                }
+            }
             std.sys.write_text(program, "#!/bin/sh\necho private-diagnostic >&2\nexit 1\n")?
             assert try {
                 let _ = invoke(path, gateway, "one.read", r#"{"q":"next"}"#)?

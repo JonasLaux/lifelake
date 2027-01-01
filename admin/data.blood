@@ -77,7 +77,7 @@ priv fn save_config(path: str, move request: SaveRequest) -> Config
 }
 
 priv fn admin_action(path: str, action: str, body: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client }
     fails { Invalid } {
     if action == "connectors" {
         return std.json.encode(available(path)?)

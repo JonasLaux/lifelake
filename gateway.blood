@@ -69,7 +69,7 @@ priv fn discover(path: str, move config: Config) -> Gateway needs { std.sys.Fs, 
 }
 
 priv fn invoke(path: str, gateway: Gateway, name: str, arguments: str) -> str
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client }
     fails { Invalid } {
     let parts = std.text.split_once(name, ".") ?? fail Invalid { reason: "Unknown tool." }
     let .Some(info) = gateway.connections.get_view(parts.before) else { fail Invalid { reason: "Unknown source." } }
@@ -80,6 +80,21 @@ priv fn invoke(path: str, gateway: Gateway, name: str, arguments: str) -> str
     if !allowed { fail Invalid { reason: "Unknown tool." } }
     if arguments.len() > 65536 { fail Invalid { reason: "Tool arguments exceed 64 KiB." } }
     let .Some(source) = gateway.config.sources.get_view(parts.before) else { fail Invalid { reason: "Unknown source." } }
+    // Only configured names and messages we control may reach stderr.
+    try {
+        run_connector(path, source, parts, arguments)?
+    } catch {
+        Invalid { reason } => {
+            let message = "$name failed. $reason"
+            std.sys.Stdio.eprintln(message)
+            fail Invalid { reason: message }
+        }
+    }
+}
+
+priv fn run_connector(path: str, source: Source, parts: std.text.Pair, arguments: str) -> str
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client }
+    fails { Invalid } {
     let operation = parts.after
     let env: Vec<str> = ["LIFELAKE_TOOL=$operation", "LIFELAKE_ARGUMENTS=$arguments"]
     if !source.connector.is_empty() {
@@ -98,8 +113,14 @@ priv fn invoke(path: str, gateway: Gateway, name: str, arguments: str) -> str
     let out = std.sys.run_bytes(cmd, 8 * 1024 * 1024) ?? fail Invalid { reason: "Cannot run connector. Check the executable and its permissions." }
     if out.timed_out { fail Invalid { reason: "Connector timed out after 120 seconds." } }
     if out.truncated { fail Invalid { reason: "Connector output exceeded 8 MiB." } }
-    if out.status == (std.sys.Exit.Code { code: 2 }) { fail Invalid { reason: "Connector rejected the arguments. Check the tool schema." } }
-    if out.status != (std.sys.Exit.Code { code: 0 }) { fail Invalid { reason: "Connector failed. Check source access and credentials." } }
+    match out.status {
+        .Code { code: 0 } => {},
+        .Code { code: 2 } => fail Invalid { reason: "Connector rejected the arguments. Check the tool schema." },
+        .Code { code: 3 } => fail Invalid { reason: connector_error(out.stdout.view_of()) },
+        .Code { code } => fail Invalid { reason: "Connector exited with code $code and provided no safe diagnostic." },
+        .Signal { number } => fail Invalid { reason: "Connector stopped by signal $number." },
+        .Unknown => fail Invalid { reason: "Connector stopped without an exit status." },
+    }
     let text = std.text.from_utf8(out.stdout) ?? fail Invalid { reason: "Expected UTF-8 output." }
     let value = std.json.Value.parse(text) ?? fail Invalid { reason: "Expected a single JSON result from the connector." }
     value.encode()

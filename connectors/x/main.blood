@@ -56,6 +56,36 @@ priv fn run(tool: str, args: str, token: str) -> std.json.Value
     http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
 }
 
+priv fn status_code(status: u16, body: [u8]) -> str {
+    if status == 402 {
+        let issue = std.json.Value.parse(std.text.from_utf8_slice(body) ?? "") ?? return "402"
+        if issue.get_view("type") is .Some(kind) && (kind.as_str() ?? "").ends_with("/credits-depleted") {
+            return "credits-depleted"
+        }
+    }
+    "$status"
+}
+
+priv fn respond(tool: str, args: str, token: str) -> u8 needs { std.sys.Stdio, http.Client } {
+    let issue = try {
+        std.sys.Stdio.write_out(run(tool, args, token)?.encode())?
+        return 0
+    } catch {
+        Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); return 2 }
+        http.ClientError.Response { kind: .Status, status, body, .. } => status_code(status, body.view_of()),
+        http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => "too-large",
+        http.ClientError.Response { .. } => "invalid-response",
+        http.ClientError.Request { kind: .Timeout { .. }, .. } => "timeout",
+        http.ClientError.Request { kind: .Dns { .. }, .. } => "dns",
+        http.ClientError.Request { kind: .Tls { .. }, .. } => "tls",
+        http.ClientError.Request { .. } => "network",
+        std.sys.IoError { .. } => return 1,
+        http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } => "invalid-header",
+    }
+    std.sys.Stdio.write_out(issue) ?? return 1
+    3
+}
+
 pub fn main() -> u8 {
     provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
         let tool = std.sys.Env.var("LIFELAKE_TOOL") ?? ""
@@ -65,13 +95,7 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("X_ACCESS_TOKEN is required")
             return 1
         }
-        try {
-            std.sys.Stdio.write_out(run(tool, args, token)?.encode())?
-            0
-        } catch {
-            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); 2 }
-            e => { std.sys.Stdio.eprintln("X request failed"); 1 }
-        }
+        respond(tool, args, token)
     }
 }
 
@@ -114,10 +138,22 @@ test "rejects invalid calls before a billable request" {
     }
 }
 
+test "a rejected posts request only reports the HTTP status and never retries" {
+    provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/2/users/42/tweets?max_results=5&post.fields=created_at,public_metrics,note_post" },
+            402, r#"{"type":"https://api.x.com/2/problems/credits-depleted","detail":"private account details"}"#)
+        assert respond("list_posts", r#"{"user_id":"42","max_results":5}"#, "token") == 3
+        assert std.sys.Stdio.Capture.stdout_text()? == "credits-depleted"
+        assert std.sys.Stdio.Capture.stderr_text()?.is_empty()
+        assert http.ClientStubCtrl.requests().len() == 1
+    }
+}
+
 test "surfaces a rate limit without retrying" {
-    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
-        http.ClientStubCtrl.on_get("/2/users/me", 429, "{}")
-        assert try { let _ = run("get_me", "{}", "token")?; false } catch { http.ClientError.Response { .. } => true, e => fail e }
+    provide { std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/2/users/me?user.fields=description,public_metrics" }, 429, "{}")
+        assert respond("get_me", "{}", "token") == 3
+        assert std.sys.Stdio.Capture.stdout_text()? == "429"
         assert http.ClientStubCtrl.requests().len() == 1
     }
 }

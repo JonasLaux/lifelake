@@ -88,7 +88,8 @@ priv fn authorize_url(auth: Auth, redirect: str, state: str, verifier: str) -> s
 priv fn token_result(auth: Auth, response: std.json.Value) -> Tokens fails { Invalid } {
     if !auth.success_field.is_empty() {
         let status = try { response.get(auth.success_field)? } catch { e => fail Invalid { reason: "Provider token exchange failed." } }
-        if status.as_i64() != .Some(0) && status.as_u64() != .Some(0) { fail Invalid { reason: "Provider token exchange failed." } }
+        let number = status.as_i64() ?? fail Invalid { reason: "The token response had no numeric provider status." }
+        if number != 0 { fail Invalid { reason: "Token exchange failed with provider status $number." } }
     }
     let body = if auth.response_path.is_empty() {
         response.clone()
@@ -143,13 +144,32 @@ priv fn token_request(auth: Auth, input: Grant) -> http.ClientRequest
         .with_text_body(http.format_query(params))
 }
 
+// OAuth error descriptions can echo secrets. Only interpret known codes.
+priv fn token_failure(status: u16, body: [u8]) -> str {
+    let value = std.json.Value.parse(std.text.from_utf8_slice(body) ?? "") ?? return http_error(status)
+    let .Some(code) = value.get_view("error") else { return http_error(status) }
+    match code.as_str() ?? "" {
+        "invalid_grant" => "HTTP $status (invalid_grant). Start sign-in again to renew access.",
+        "invalid_client" => "HTTP $status (invalid_client). Check the app credentials on the server.",
+        "invalid_scope" => "HTTP $status (invalid_scope). Check the connector's requested permissions.",
+        _ => http_error(status),
+    }
+}
+
 priv fn exchange(auth: Auth, input: Grant) -> Tokens needs { std.sys.Env, http.Client } fails { Invalid } {
     try {
         let request = token_request(auth, input)?
         token_result(auth, http.Client.execute(request)?.filter_status_ok()?.json<std.json.Value>()?)?
     } catch {
         Invalid { reason } => fail Invalid { reason },
-        e => fail Invalid { reason: "Token exchange failed. Check the provider settings and reconnect." },
+        http.ClientError.Response { kind: .Status, status, body, .. } => {
+            let detail = token_failure(status, body.view_of())
+            fail Invalid { reason: "Token exchange failed. $detail" }
+        },
+        http.ClientError.Response { .. } => fail Invalid { reason: "The token endpoint returned an unreadable response." },
+        http.ClientError.Request { kind: .Timeout { .. }, .. } => fail Invalid { reason: "The token request timed out." },
+        http.ClientError.Request { .. } => fail Invalid { reason: "The token endpoint could not be reached." },
+        e => fail Invalid { reason: "The token request header is invalid. Check the supplied credential." },
     }
 }
 

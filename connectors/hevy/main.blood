@@ -82,15 +82,25 @@ pub fn main() -> u8 {
             std.sys.Stdio.eprintln("HEVY_API_KEY or HEVY_ACCESS_TOKEN is required")
             return 1
         }
-        try {
+        let issue = try {
             let result = run(tool, args, credential, oauth)?
             std.sys.Stdio.write_out(result.encode())?
             std.sys.Stdio.write_out("\n")?
-            0
+            return 0
         } catch {
-            Invalid { reason } => { std.sys.Stdio.eprintln("Invalid tool request"); 2 }
-            e => { std.sys.Stdio.eprintln("Hevy request failed"); 1 }
+            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); return 2 }
+            http.ClientError.Response { kind: .Status, status, .. } => "$status",
+            http.ClientError.Response { kind: .BodyTooLarge { .. }, .. } => "too-large",
+            http.ClientError.Response { .. } => "invalid-response",
+            http.ClientError.Request { kind: .Timeout { .. }, .. } => "timeout",
+            http.ClientError.Request { kind: .Dns { .. }, .. } => "dns",
+            http.ClientError.Request { kind: .Tls { .. }, .. } => "tls",
+            http.ClientError.Request { .. } => "network",
+            std.sys.IoError { .. } => return 1,
+            http.InvalidHeader.EmptyBearerToken | http.InvalidHeader.BadValueByte { .. } | http.InvalidHeader.EmptyName | http.InvalidHeader.BadNameByte { .. } => "invalid-header",
         }
+        std.sys.Stdio.write_out(issue) ?? return 1
+        3
     }
 }
 

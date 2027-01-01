@@ -14,7 +14,7 @@ priv fn install_test_connector(auth: str) needs { std.sys.Fs, std.sys.Env.TestCo
 }
 
 test "OAuth binds state and provider, consumes callbacks once and rotates the saved token" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable, std.sys.Stdio.Capture,
               std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         install_test_connector(r#"{"kind":"oauth2","client_id_env":"APP_ID","client_secret_env":"APP_SECRET","token_env":"TOKEN","authorize_url":"https://example.org/auth","token_url":"https://example.org/token","pkce":true,"scope":"read"}"#)?
         let path = "/app/lifelake.json"
@@ -58,7 +58,7 @@ test "OAuth binds state and provider, consumes callbacks once and rotates the sa
 }
 
 test "managed mode only connects installed programs and never exposes a saved API key" {
-    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable, std.sys.Stdio.Capture,
               std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         install_test_connector(r#"{"kind":"api_key","key_env":"BOOKS_KEY"}"#)?
         let path = "/app/lifelake.json"
@@ -92,7 +92,7 @@ test "key exchange forwards only the access token and retries an expired grant w
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 403, "private provider error")
         assert try { let _ = managed_variable(path, "books", source)?; false } catch {
-            Invalid { reason } => !reason.contains("private provider error") && !reason.contains("original-key"),
+            Invalid { reason } => reason.contains("HTTP 403") && !reason.contains("private provider error") && !reason.contains("original-key"),
         }
         http.ClientStubCtrl.clear_routes()
         http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"access_token":"renewed","expires_in":120}"#)

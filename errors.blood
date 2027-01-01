@@ -1,0 +1,64 @@
+namespace lifelake
+
+priv fn http_error(status: u16) -> str {
+    match status {
+        400 => "HTTP 400 Bad Request. Check the parameters sent to the provider.",
+        401 => "HTTP 401 Unauthorized. Check the credential or reconnect the account.",
+        402 => "HTTP 402 Payment Required. Check the provider's API credits or billing.",
+        403 => "HTTP 403 Forbidden. Check the app permissions and account access.",
+        429 => "HTTP 429 Too Many Requests. The provider's rate or usage limit was reached. Wait before retrying.",
+        _ => {
+            let phrase = http.reason(status)
+            let label = if phrase.is_empty() { "HTTP $status" } else { "HTTP $status $phrase" }
+            if status >= 500 { "$label. The provider reported a server error." } else { "$label." }
+        }
+    }
+}
+
+// Exit 3 is a small allowlist. Never relay arbitrary child output, URLs or response bodies.
+priv fn connector_error(output: [u8]) -> str {
+    let invalid = "Connector returned an invalid diagnostic (exit 3)."
+    if output.len() > 32 { return invalid }
+    let code = (std.text.from_utf8_slice(output) ?? return invalid).trim()
+    match code {
+        "credits-depleted" => "HTTP 402 Payment Required (credits-depleted). The provider's API credit balance is empty.",
+        "timeout" => "The request to the provider timed out.",
+        "dns" => "DNS lookup failed for the provider.",
+        "tls" => "A secure TLS connection to the provider could not be established.",
+        "network" => "The network request to the provider failed.",
+        "invalid-header" => "The connector could not construct a request header. Check its credential format.",
+        "invalid-response" => "The provider returned an unreadable or unexpected response.",
+        "too-large" => "The provider response exceeded the connector's size limit. Request a smaller page.",
+        _ => {
+            if (try std.text.split_once(code, " ")) is .Ok(parts) && parts.before == "provider" {
+                let number = std.json.decode<i32>(parts.after) ?? return invalid
+                return "Provider rejected the request with application status $number."
+            }
+            let status = std.json.decode<u16>(code) ?? return invalid
+            if status < 400 || status > 599 { return invalid }
+            http_error(status)
+        }
+    }
+}
+
+test "status codes, application rejections and transport errors are distinct" {
+    assert connector_error("401").contains("Unauthorized")
+    assert connector_error("403").contains("Forbidden")
+    assert connector_error("402").contains("Payment Required") && !connector_error("402").contains("credits-depleted")
+    assert connector_error("429\n").contains("Too Many Requests")
+    assert connector_error("503").contains("server error")
+    assert connector_error("provider 401").contains("application status 401")
+    assert connector_error("invalid-response").contains("unreadable")
+    assert connector_error("dns").contains("DNS")
+    assert connector_error("tls").contains("TLS")
+    assert connector_error("timeout").contains("timed out")
+    for bad in ["provider api-key", "401\nprivate", "private", "credentials that must never appear in the error"] {
+        assert connector_error(bad).contains("invalid diagnostic") && !connector_error(bad).contains(bad)
+    }
+}
+
+test "OAuth failures explain known codes without passing through descriptions" {
+    let body = r#"{"error":"invalid_grant","error_description":"private description"}"#
+    assert token_failure(400, body).contains("invalid_grant") && !token_failure(400, body).contains("private")
+    assert token_failure(403, r#"{"error":"secret text"}"#) == http_error(403)
+}
