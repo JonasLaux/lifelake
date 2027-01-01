@@ -20,6 +20,7 @@ header .wrap {height:72px}
 .brand {font-size:1.26rem;font-weight:650;letter-spacing:-.034em;gap:11px}
 .brand svg {width:31px;height:29px}
 #connection {font-size:.82rem;color:var(--muted);padding-right:20px;margin-right:5px;border-right:1px solid var(--line)}
+#connection:has(+ [hidden]) {padding:0;margin:0;border:0}
 .dot {width:7px;height:7px;flex:none;border-radius:50%;background:var(--muted)}
 .ok .dot,.dot.ok {background:var(--mint)}
 .warn .dot,.dot.warn {background:var(--warn)}
@@ -44,6 +45,27 @@ h1,h2 {font-weight:610;line-height:1.18;letter-spacing:-.032em;overflow-wrap:any
 h1 {font-size:1.95rem}
 h2 {font-size:1.18rem;letter-spacing:-.023em}
 h3 {font-weight:600;font-size:.9rem}
+#addPage {padding:24px 0 60px}
+#addPage:has(#cards[hidden]) {max-width:560px;margin:auto}
+#back {margin-left:-10px;gap:4px}
+#addTitle {display:flex;align-items:center;gap:15px;margin:14px 0 26px;outline:none}
+#cards {display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px}
+#cards button {display:grid;grid-template-columns:1fr auto;gap:22px 12px;text-align:left;white-space:normal;
+  padding:24px;border-radius:12px;background:var(--base);border-color:var(--line)}
+#cards button:is(:hover,:focus-visible) {background:var(--raised);border-color:var(--mint)}
+#cards button:active {background:#13292e}
+:is(#cards button,#addTitle)>:first-child {width:48px;height:48px;border-radius:12px}
+:is(#cards button,#addTitle)>svg:first-child {padding:10px;background:#203349;color:#9ebbdc}
+#cards button>svg:last-child {color:var(--muted);justify-self:end;width:20px;height:20px}
+#cards button:is(:hover,:focus-visible)>svg:last-child {color:var(--mint)}
+#cards span {grid-row:2;grid-column:1/-1;min-width:0;overflow-wrap:anywhere}
+#cards strong {font-size:1.18rem;letter-spacing:-.023em;font-weight:610}
+#cards small {display:block;margin-top:3px;color:var(--muted);font-size:.875rem;font-weight:400}
+#cards p {grid-column:1/-1;color:var(--muted)}
+#cards .custom {grid-column:1/-1;grid-template-columns:auto 1fr auto;gap:16px}
+#cards .custom span {grid-area:auto}
+#addPage input:not([type=radio]),#authCallback code {background:var(--base)}
+#addPage .foot {border-top:1px solid var(--line);padding-top:20px}
 #workspace {display:grid;grid-template-columns:255px minmax(0,1fr);gap:34px;padding-bottom:60px}
 #chooser[hidden] + article {grid-column:1/-1}
 #welcome {max-width:39ch;color:var(--muted);margin-top:12px}
@@ -108,19 +130,21 @@ dialog {width:min(480px,94%);max-height:90dvh;padding:25px;background:var(--base
 dialog::backdrop {background:#03070dc7}
 dialog[open] {animation:open .18s cubic-bezier(.16,1,.3,1)}
 dialog .bar .close {margin:-5px -5px -5px 0}
-dialog label {display:block;font-weight:550;margin-top:18px}
-dialog input,dialog select {display:block;margin-top:6px;font-weight:400}
-dialog p {color:var(--muted);font-size:.835rem;margin-top:8px;line-height:1.55;overflow-wrap:anywhere}
-dialog p.error,button.quiet.danger {color:var(--danger)}
+fieldset {border:0;margin:0;padding:0;min-width:0}
+dialog label,#form label,#authModeField {display:block;font-weight:550;margin-top:18px}
+#form input {display:block;margin-top:6px;font-weight:400}
+dialog p,#form p {color:var(--muted);font-size:.835rem;margin-top:8px;line-height:1.55;overflow-wrap:anywhere}
+dialog p.error,#form p.error,button.quiet.danger {color:var(--danger)}
+#authModeField legend {padding:0}
+#authMode label {display:flex;align-items:center;gap:9px;font-weight:400;margin:0;min-height:38px;cursor:pointer}
+#authMode input {margin:0;width:16px;height:16px}
 button.primary.danger {background:var(--danger);color:#361217}
 #help p {font-size:.91rem;margin:16px 0}
 #help code {display:block;overflow-wrap:anywhere;padding:10px;background:var(--bg)}
 #authDetails p {margin-top:15px}
 #authDetails code {font-size:.84rem;overflow-wrap:anywhere}
-#authSetup:empty {display:none}
-#authSetup {color:var(--warn);font-size:.85rem;overflow-wrap:anywhere;margin-top:15px}
-#authCallback {overflow-wrap:anywhere}
-#authCallback code {display:block;margin-top:6px;padding:10px;background:var(--bg)}
+#authCallback {margin-top:15px}
+#authCallback code {display:block;margin-top:6px;padding:10px;border-radius:8px}
 .foot {margin-top:26px;justify-content:flex-end;flex-wrap:wrap}
 #remove {margin-right:auto;padding:0}
 #viewer {width:min(640px,94%)}
@@ -139,6 +163,7 @@ pre {color:#b4ecdd;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;b
 @keyframes rotate {to {transform:rotate(360deg)}}
 [aria-busy=true] svg {animation:rotate 1.4s linear infinite}
 @media(max-width:850px){
+  #cards {grid-template-columns:repeat(2,minmax(0,1fr))}
   #workspace {grid-template-columns:200px minmax(0,1fr);gap:22px}
   .identity {padding:23px;width:78%}
   #setup {display:grid;grid-template-columns:auto 1fr;gap:4px 10px}
@@ -154,6 +179,13 @@ pre {color:#b4ecdd;white-space:pre-wrap;overflow-wrap:anywhere;margin:0 0 12px;b
   header button.quiet {font-size:.8rem;padding-right:0;gap:5px}
   .heading {padding:27px 0 17px}
   h1 {font-size:1.65rem}
+  #addPage {padding-top:12px}
+  #addTitle {margin:9px 0 20px}
+  #cards {grid-template-columns:minmax(0,1fr);gap:10px}
+  #cards button,#cards .custom {grid-template-columns:auto 1fr auto;gap:13px;padding:16px}
+  #cards span {grid-area:auto}
+  #cards strong {font-size:1rem}
+  #cards small {margin-top:1px;font-size:.81rem}
   #workspace {display:block}
   #mobile {display:block;margin-bottom:14px;background:var(--base);height:44px}
   .search,nav {display:none}

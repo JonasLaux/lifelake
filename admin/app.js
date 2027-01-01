@@ -3,7 +3,7 @@
 const $ = id => document.getElementById(id);
 const paths = {
   search:'M18 10.5a7.5 7.5 0 1 1-15 0 7.5 7.5 0 1 1 15 0 M16 16l5 5',
-  plus:'M5 12h14 M12 5v14', close:'M6 6l12 12M18 6 6 18', right:'m9 6 6 6-6 6',
+  plus:'M5 12h14 M12 5v14', close:'M6 6l12 12M18 6 6 18', right:'m9 6 6 6-6 6', left:'m15 6-6 6 6 6',
   play:'M6 4v16l13-8z', code:'m7 7-5 5 5 5 M17 7l5 5-5 5 M14 4l-4 16',
   edit:'M4 16 16 4q2-2 4 0t0 4L8 20l-5 1z M14 6l4 4',
   terminal:'m4 6 6 6-6 6 M12 18h8', refresh:'M20 5v5h-5 M20 10a8.5 8.5 0 1 0-.9 6',
@@ -34,9 +34,12 @@ if (location.hash) {
 }
 let key = sessionStorage.getItem('lifelake');
 window.onhashchange = () => { if (location.hash) location.reload(); };
-let state, active, mode, running, connectors;
+let state, active, mode, running, connectors, selectedConnector;
 const names = () => Object.keys(state.config.sources);
 function problem(title, description) {
+  clearCredentials();
+  $('addPage').hidden = true;
+  $('sourcesHeading').hidden = $('refresh').hidden = false;
   $('problem').hidden = false;
   $('workspace').hidden = true;
   $('add').disabled = $('refresh').disabled = true;
@@ -72,11 +75,8 @@ function connectorFor(name) {
   const source = state?.config.sources[name];
   return source?.connector ? connectors?.[source.connector] : null;
 }
-function disableLocalFields(disabled) {
-  for (const id of ['connector','sourceName','executable','variables']) $(id).disabled = disabled;
-}
-function disableManagedFields(disabled) {
-  for (const id of ['managedConnector','managedName','authMode','authSecret']) $(id).disabled = disabled;
+function clearCredentials() {
+  $('authSecret').value = $('clientId').value = $('clientSecret').value = '';
 }
 function status(name) {
   const {problem,missing} = state.connections[name];
@@ -151,17 +151,11 @@ async function reload() {
   try {
     state = await request('state');
     connectors = await request('connectors');
-    $('connector').replaceChildren(new Option('Custom executable',''));
-    $('managedConnector').replaceChildren();
-    for (const id of Object.keys(connectors).sort()) {
-      $('connector').add(new Option(connectors[id].label,id));
-      $('managedConnector').add(new Option(connectors[id].label,id));
-    }
     $('connection').replaceChildren(el('i','','dot ok'),state.managed ? 'Managed' : 'Local');
     $('problem').hidden = true;
-    $('workspace').hidden = false;
     $('refresh').disabled = $('add').disabled = false;
     select(names().includes(active) ? active : names()[0]);
+    renderPage();
   } catch (e) {
     if ($('problem').hidden) problem('Cannot load sources',e.message);
   } finally { $('refresh').removeAttribute('aria-busy'); }
@@ -170,95 +164,169 @@ $('filter').oninput = () => { if (state) sourceList(); };
 $('mobile').onchange = e => select(e.target.value);
 $('reload').onclick = () => location.reload();
 $('refresh').onclick = reload;
-$('connector').onchange = () => {
-  const id = $('connector').value;
-  $('sourceName').value = id;
-  $('executable').value = connectors[id]?.command || '';
-  $('variables').value = connectors[id]?.env.join(', ') || '';
-  $('formError').hidden = true;
+const summaries = {
+  bluesky:'Public profiles and posts',
+  garmin:'Activities and daily summaries',
+  hevy:'Workout history and details',
+  withings:'Body measurements',
+  x:'Posts, mentions and bookmarks',
+  ynab:'Budget plans and accounts'
 };
-$('managedConnector').onchange = () => renderManagedAuth();
-$('authMode').onchange = () => renderManagedAuth();
-function renderManagedAuth() {
-  const id = $('managedConnector').value;
-  const connector = connectors?.[id] || {};
-  const auth = connector.auth || {kind:'none'};
-  const kind = auth.kind || 'none';
-  const alternateKey = !!auth.key_env && kind === 'oauth2';
-  const previous = $('managedConnector').dataset.authConnector;
-  if (previous !== id) {
-    if (!previous || !$('managedName').value || $('managedName').value === previous) $('managedName').value = id;
-    $('formError').hidden = true;
-    $('authSecret').value = '';
-    $('authMode').value = alternateKey && connector.setup ? 'key' : 'oauth2';
-    $('managedConnector').dataset.authConnector = id;
+function logo(id) {
+  if (!Object.hasOwn(summaries,id)) return icon(id ? 'plug' : 'terminal');
+  const img = el('img');
+  img.alt = '';
+  img.onerror = () => img.replaceWith(icon('plug'));
+  img.src = '/logos/' + encodeURIComponent(id);
+  return img;
+}
+function connectorCard(id) {
+  const button = el('button','',id ? '' : 'custom');
+  button.value = id;
+  const copy = el('span');
+  copy.append(el('strong',id ? connectors[id].label : 'Custom executable'));
+  if (!id) copy.append(el('small','Use a connector on this computer'));
+  else if (Object.hasOwn(summaries,id)) copy.append(el('small',summaries[id]));
+  button.append(logo(id),copy,icon('right'));
+  button.onclick = () => navigate('?connector=' + encodeURIComponent(id));
+  return button;
+}
+function navigate(url) {
+  history.pushState({from:location.search},'',url);
+  renderPage();
+}
+function goBack() {
+  const target = selectedConnector === null ? '' : '?add';
+  if (history.state?.from === target) return history.back();
+  history.replaceState(null,'',target || '/');
+  renderPage();
+}
+function renderPage() {
+  if (!$('problem').hidden || !connectors) return;
+  clearCredentials();
+  document.querySelectorAll('dialog[open]').forEach(node => node.close());
+  const params = new URLSearchParams(location.search);
+  const id = params.get('connector');
+  const adding = params.has('add') || id !== null;
+  const previous = selectedConnector;
+  const wasAdding = !$('addPage').hidden;
+  const configuring = id !== null && (id ? Object.hasOwn(connectors,id) : !state.managed);
+  selectedConnector = configuring ? id : null;
+  $('sourcesHeading').hidden = $('workspace').hidden = adding;
+  $('addPage').hidden = !adding;
+  $('refresh').hidden = configuring;
+  if (!adding) {
+    document.title = 'Sources · LifeLake';
+    if (wasAdding) $('add').focus();
+    return;
   }
-  const useKey = kind === 'api_key' || kind === 'key_exchange' || (alternateKey && $('authMode').value === 'key');
-  $('save').textContent = kind === 'oauth2' && !useKey ? 'Sign in' : 'Connect';
-  $('authModeField').hidden = !alternateKey;
-  $('authMode').disabled = !alternateKey;
+  $('back').lastElementChild.textContent = configuring ? 'Add source' : 'Sources';
+  $('cards').hidden = configuring;
+  $('form').hidden = !configuring;
+  let previousCard;
+  if (configuring) {
+    const label = id ? connectors[id].label : 'custom executable';
+    $('addTitle').replaceChildren(logo(id),'Set up ' + label);
+    openForm(state.managed ? 'managed' : 'add');
+  } else {
+    $('addTitle').textContent = 'Add source';
+    const cards = Object.keys(connectors).sort().map(connectorCard);
+    if (!state.managed) cards.push(connectorCard(''));
+    $('cards').replaceChildren(...cards);
+    previousCard = cards.find(card => card.value === previous);
+    if (!cards.length) $('cards').append(el('p','No connectors installed. Install a connector and select Reload.'));
+  }
+  document.title = $('addTitle').textContent + ' · LifeLake';
+  if (previousCard) previousCard.focus();
+  else {
+    $('addTitle').focus({preventScroll:true});
+    window.scrollTo(0,0);
+  }
+}
+$('add').onclick = () => navigate('?add');
+$('back').onclick = goBack;
+window.onpopstate = renderPage;
+
+function setupMethods(connector) {
+  const methods = $('authMode');
+  methods.replaceChildren();
+  function add(value,text) {
+    const input = el('input');
+    input.type = 'radio';
+    input.name = 'method';
+    input.value = value;
+    input.checked = !methods.childElementCount;
+    const label = el('label');
+    label.append(input,text);
+    methods.append(label);
+  }
+  if (connector.auth?.kind === 'oauth2') {
+    if (!connector.setup) add('server','Sign in with the server app');
+    if (connector.auth.key_env) add('key','Use a personal key');
+    add('app',connector.setup ? 'Sign in with OAuth' : 'Sign in with another app');
+  }
+  $('authModeField').hidden = methods.childElementCount < 2;
+}
+$('authMode').onchange = renderManagedAuth;
+function renderManagedAuth() {
+  const id = selectedConnector;
+  const connector = connectors[id];
+  const auth = connector.auth || {};
+  const kind = auth.kind || 'none';
+  clearCredentials();
+  $('formError').hidden = true;
+  const method = $('authMode').querySelector(':checked')?.value;
+  const useKey = kind === 'api_key' || kind === 'key_exchange' || method === 'key';
+  const oauth = kind === 'oauth2' && !useKey;
+  const useClient = oauth && method === 'app';
+  const needsSecret = useClient && !!auth.client_secret_env;
+  $('save').textContent = oauth ? 'Sign in' : 'Connect';
+  $('save').disabled = !id;
   $('authSecretField').hidden = !useKey;
   $('authSecret').required = useKey;
   $('authSecret').disabled = !useKey;
-  if (!useKey) $('authSecret').value = '';
   $('authSecretLabel').textContent = auth.key_env ? 'Personal API key' : 'API key';
+  $('clientFields').hidden = $('clientId').disabled = !useClient;
+  $('clientId').required = useClient;
+  $('clientSecretField').hidden = $('clientSecret').disabled = !needsSecret;
+  $('clientSecret').required = needsSecret;
   $('authDetails').replaceChildren();
   if (kind === 'none') $('authDetails').append(el('p','No sign-in is required for this connector.'));
-  if (kind === 'oauth2' && !useKey && auth.scope) {
+  if (oauth && auth.scope) {
     $('authDetails').append(el('p','Requested permissions'),el('code',auth.scope));
   }
   if (useKey && kind === 'key_exchange') $('authDetails').append(el('p','LifeLake exchanges this key for a short-lived access token on the server.'));
-  $('authSetup').textContent = useKey ? '' : connector.setup || '';
-  $('save').disabled = !!$('authSetup').textContent || !id;
-  $('authCallback').hidden = kind !== 'oauth2' || useKey;
-  if (kind === 'oauth2' && !useKey) {
+  $('authCallback').hidden = !oauth;
+  if (oauth) {
     const callback = location.origin + '/oauth/callback/' + encodeURIComponent(id);
-    $('authCallback').replaceChildren(document.createTextNode('Callback URL '),el('code',callback));
+    $('authCallback').replaceChildren(useClient ? 'Register this callback URL in your ' + connector.label + ' app' : 'Callback URL',el('code',callback));
   }
-}
-function openManagedForm() {
-  mode = 'managed';
-  $('modalTitle').textContent = 'Add source';
-  $('sourceFields').hidden = true;
-  $('managedFields').hidden = false;
-  disableLocalFields(true);
-  disableManagedFields(false);
-  $('managedConnector').selectedIndex = 0;
-  $('managedConnector').dataset.authConnector = '';
-  $('authSecret').value = '';
-  $('authSetup').replaceChildren();
-  $('formError').hidden = true;
-  $('remove').hidden = true;
-  $('save').textContent = 'Connect';
-  $('save').classList.remove('danger');
-  $('help').replaceChildren();
-  renderManagedAuth();
-  if (!$('modal').open) $('modal').showModal();
 }
 function openForm(next) {
-  if (state.managed) {
-    if (next === 'add') return openManagedForm();
-    if (next === 'edit' || next === 'remove' || (next === 'help' && managedSource(active))) return;
-  }
   mode = next;
-  const source = state.config.sources[active];
-  const editing = mode === 'edit' || mode === 'add';
-  $('modalTitle').textContent = {edit:'Edit source',add:'Add source',help:'Set up this source',remove:'Remove source?'}[mode];
-  $('sourceFields').hidden = !editing;
-  $('managedFields').hidden = true;
-  $('connectorField').hidden = mode !== 'add' || !Object.keys(connectors).length;
-  disableManagedFields(true);
-  disableLocalFields(!editing);
-  $('connector').value = '';
-  $('sourceName').value = mode === 'add' ? '' : active;
-  $('sourceName').readOnly = mode === 'edit';
-  $('executable').value = mode === 'add' ? '' : source.command;
-  $('variables').value = mode === 'add' ? '' : (source.env || []).join(', ');
+  const managed = mode === 'managed';
+  const adding = mode === 'add' || managed;
+  const source = adding ? connectors[selectedConnector] : state.config.sources[active];
+  $(adding ? 'addPage' : 'modal').append($('form'));
+  $('form').hidden = false;
+  $('sourceFields').hidden = $('sourceFields').disabled = mode !== 'edit' && mode !== 'add';
+  $('managedFields').hidden = $('managedFields').disabled = !managed;
   $('remove').hidden = mode !== 'edit';
   $('formError').hidden = true;
-  $('save').textContent = {edit:'Save changes',add:'Add source',help:'Done',remove:'Remove source'}[mode];
   $('save').classList.toggle('danger', mode === 'remove');
   $('help').replaceChildren();
+  if (managed) {
+    $('managedName').value = selectedConnector;
+    setupMethods(source);
+    return renderManagedAuth();
+  }
+  $('sourceName').value = adding ? selectedConnector : active;
+  $('sourceName').readOnly = mode === 'edit';
+  $('executable').value = source?.command || '';
+  $('variables').value = (source?.env || []).join(', ');
+  $('save').textContent = {edit:'Save changes',add:'Add source',help:'Done',remove:'Remove source'}[mode];
+  if (adding) return;
+  $('modalTitle').textContent = {edit:'Edit source',help:'Set up this source',remove:'Remove source?'}[mode];
   if (mode === 'help') {
     const {missing,problem} = state.connections[active];
     if (problem) {
@@ -277,8 +345,10 @@ function openForm(next) {
   }
   if (!$('modal').open) $('modal').showModal();
 }
-for (const [id,form] of Object.entries({add:'add',edit:'edit',guide:'help',remove:'remove'})) {
-  $(id).onclick = () => openForm(form);
+for (const [id,form] of Object.entries({edit:'edit',guide:'help',remove:'remove'})) {
+  $(id).onclick = () => {
+    if (!state.managed || (form === 'help' && !managedSource(active))) openForm(form);
+  };
 }
 async function disconnectSource() {
   if (!active || !window.confirm('Disconnect ' + active + '? Saved credentials on this LifeLake server will be removed. You may also need to revoke access with the provider.')) return;
@@ -290,13 +360,18 @@ async function disconnectSource() {
   } catch (error) { feedback(error.message); }
 }
 $('disconnect').onclick = disconnectSource;
-$('modal').onclose = () => { $('authSecret').value = ''; };
+function closeForm() {
+  if ($('modal').open) return $('modal').close();
+  history.replaceState(null,'','/');
+  renderPage();
+}
+$('cancel').onclick = closeForm;
 document.querySelectorAll('.close').forEach(button => button.onclick = () => button.closest('dialog').close());
 $('form').onsubmit = async e => {
   e.preventDefault();
   if (mode === 'help') return $('modal').close();
   if (mode === 'managed') {
-    const connector = $('managedConnector').value;
+    const connector = selectedConnector;
     const name = $('managedName').value.trim();
     const useKey = !$('authSecret').disabled;
     const secret = useKey ? $('authSecret').value : '';
@@ -304,7 +379,13 @@ $('form').onsubmit = async e => {
       if (!connector || !name) throw Error('Choose a connector and enter a source name.');
       if (useKey && !secret) throw Error('Enter the personal API key.');
       $('save').disabled = true;
-      const result = await request('connect',{name,connector,secret});
+      const body = {name,connector,secret};
+      if (!$('clientId').disabled) {
+        body.client = {id:$('clientId').value.trim()};
+        if (!$('clientSecret').disabled) body.client.secret = $('clientSecret').value.trim();
+      }
+      const result = await request('connect',body);
+      clearCredentials();
       if (result.url) {
         const oauth = new URL(result.url);
         const oauthState = oauth.searchParams.get('state') || '';
@@ -313,11 +394,10 @@ $('form').onsubmit = async e => {
         location.assign(result.url);
         return;
       }
-      $('authSecret').value = '';
-      $('modal').close();
-      await reload();
+      closeForm();
       active = result.name || name;
-      select(active);
+      $('filter').value = '';
+      await reload();
       feedback('Connected. Refresh your agent’s tool list to see this source.');
     } catch (error) {
       $('formError').hidden = false;
@@ -342,7 +422,7 @@ $('form').onsubmit = async e => {
     }
     $('save').disabled = true;
     state = await request('save',{previous:state.config,config});
-    $('modal').close();
+    closeForm();
     $('filter').value = '';
     select(name);
     feedback('Saved. Restart active MCP sessions to apply these changes.');

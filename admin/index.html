@@ -22,10 +22,15 @@
     </div>
   </div></header>
   <main class="wrap">
-    <div class="bar heading"><h1>Sources</h1>
+    <div class="bar heading" id="sourcesHeading"><h1>Sources</h1>
       <button class="primary" id="add" disabled><i data-icon="plus"></i>Add source</button>
     </div>
     <section id="problem" role="alert" hidden><h2 id="problemTitle"></h2><p id="problemText"></p><form id="tokenForm" hidden><label>Server admin token<input id="adminToken" type="password" autocomplete="off" spellcheck="false"></label><p>This tab remembers the token until you close it.</p><button class="primary" type="submit">Open admin</button></form><button id="reload">Try again</button></section>
+    <section id="addPage" hidden>
+      <button id="back" class="quiet"><i data-icon="left"></i><span>Sources</span></button>
+      <h1 id="addTitle" tabindex="-1">Add source</h1>
+      <div id="cards"></div>
+    </section>
     <div id="workspace">
       <aside id="chooser" aria-label="Sources">
         <label class="search"><i data-icon="search"></i><input id="filter" type="search" aria-label="Find a source" placeholder="Find a source"></label>
@@ -66,28 +71,30 @@
   <dialog id="modal" aria-labelledby="modalTitle">
     <div class="bar"><h2 id="modalTitle"></h2><button class="quiet close" aria-label="Close"><i data-icon="close"></i></button></div>
     <form id="form">
-      <div id="sourceFields">
-        <label id="connectorField">Connector<select id="connector"></select></label>
+      <fieldset id="sourceFields">
         <label>Source name<input id="sourceName" required autocomplete="off" placeholder="journal"></label>
         <label>Executable path<input id="executable" required autocomplete="off" placeholder="./connectors/journal/journal" spellcheck="false"></label>
         <p>Use a trusted executable with a matching .tools.json file. It runs with your permissions. Paths start at the config directory.</p>
         <label>Environment variable names<input id="variables" autocomplete="off" spellcheck="false" placeholder="JOURNAL_KEY, JOURNAL_USER"></label>
         <p>Enter names separated by commas. Keep secret values out of this form.</p>
-      </div>
-      <div id="managedFields" hidden>
-        <label>Connector<select id="managedConnector"></select></label>
+      </fieldset>
+      <fieldset id="managedFields" hidden>
         <label>Source name<input id="managedName" required maxlength="96" pattern="[A-Za-z0-9_\-]+" autocomplete="off" placeholder="my-x"></label>
-        <div id="authDetails"></div>
-        <label id="authModeField" hidden>Connection method<select id="authMode"><option value="oauth2">Sign in</option><option value="key">Use a personal key</option></select></label>
+        <fieldset id="authModeField" hidden><legend>Connection method</legend><div id="authMode"></div></fieldset>
         <label id="authSecretField" hidden><span id="authSecretLabel">Personal API key</span><input id="authSecret" type="password" autocomplete="off" spellcheck="false"></label>
-        <div id="authSetup"></div>
         <p id="authCallback" hidden></p>
-      </div>
+        <div id="clientFields" hidden>
+          <label>Client ID<input id="clientId" autocomplete="off" autocapitalize="off" spellcheck="false"></label>
+          <label id="clientSecretField">Client secret<input id="clientSecret" type="password" autocomplete="off" spellcheck="false"></label>
+          <p>LifeLake encrypts these credentials on the server after sign-in.</p>
+        </div>
+        <div id="authDetails"></div>
+      </fieldset>
       <div id="help"></div>
       <p class="error" role="alert" id="formError" hidden></p>
       <div class="actions foot">
         <button type="button" class="quiet danger" id="remove">Remove source</button>
-        <button type="button" class="quiet close">Cancel</button>
+        <button type="button" class="quiet" id="cancel">Cancel</button>
         <button type="submit" class="primary" id="save">Save changes</button>
       </div>
     </form>

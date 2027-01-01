@@ -63,6 +63,7 @@ priv layer Admin(move path: str, move assets: str, move server: Server): http.Ap
         b.add(.Get, "/app.js", 2)?
         b.add(.Get, "/fonts/geist-latin.woff2", 4)?
         b.add(.Get, "/fonts/geist-latin-ext.woff2", 5)?
+        b.add(.Get, "/logos/{connector}", 8)?
         b.add(.Post, "/api/{action}", 3, http.RoutePolicy { max_body: .Some(131072) })?
     }
 
@@ -103,6 +104,11 @@ priv layer Admin(move path: str, move assets: str, move server: Server): http.Ap
                     }
                 }
             })
+        } else if req.route_id() == 8 {
+            let id = req.param(0) ?? ""
+            if !valid_name(id, false) { return http.Response.status(404) }
+            let bytes = std.sys.Fs.read(std.path.join(assets, "logos/$id.png")) ?? return http.Response.status(404)
+            http.Response.bytes(200, move bytes).with_content_type("image/png")
         } else if req.route_id() == 4 || req.route_id() == 5 {
             let font = if req.route_id() == 4 { "geist-latin" } else { "geist-latin-ext" }
             let bytes = std.sys.Fs.read(std.path.join(assets, "fonts/$font.woff2")) ?? return http.Response.status(404)

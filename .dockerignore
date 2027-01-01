@@ -6,6 +6,7 @@
 !admin/app.js
 !admin/index.html
 !admin/style.css
+!admin/logos/*.png
 !admin/fonts/*.woff2
 !admin/fonts/OFL.txt
 !connectors/*/*.blood

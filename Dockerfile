@@ -34,7 +34,7 @@ RUN --mount=type=cache,target=/root/.cache/blood,sharing=locked \
     blood build lifelake.admin.main -o lifelake-admin; \
     mkdir -p /out/admin; \
     cp lifelake lifelake-admin /out/; \
-    cp -R admin/fonts admin/index.html admin/app.js admin/style.css /out/admin/; \
+    cp -R admin/fonts admin/logos admin/index.html admin/app.js admin/style.css /out/admin/; \
     for dir in connectors/*/; do \
       name="$(basename "$dir")"; \
       mkdir -p "/out/$dir"; \
