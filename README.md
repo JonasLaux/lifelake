@@ -33,14 +33,16 @@ For a domain, set `LIFELAKE_ORIGIN=https://life.example.com` in `.env` and proxy
 
 ### Connect accounts
 
-For OAuth, register an app with each provider you use. Copy the exact callback URL from **Add source** into the provider's app settings. Set the client credentials in `.env`, recreate the container with `docker compose up -d`, then click **Sign in**. The callback has the form `https://life.example.com/oauth/callback/x`, using your configured origin and the connector folder name.
+In **Add source**, choose a connector. For OAuth, register an app with the provider and copy the exact callback URL shown into its settings. Paste the client ID and, when requested, the client secret into LifeLake. Click **Sign in**. LifeLake saves the app credentials in the encrypted vault with that source after sign-in succeeds. No restart is needed.
+
+If you already set app credentials in `.env`, **Sign in with the server app** keeps using them. Choose **Sign in with another app** to paste separate credentials for this source. Leave existing variables in place for connections that still use them to renew access.
 
 | Connector | One-time setup |
 | --- | --- |
-| [X](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code) | Create a Native App with PKCE. Set `X_CLIENT_ID`. LifeLake requests posts, users, bookmarks and offline access. [API reads cost money](https://docs.x.com/x-api/getting-started/pricing). |
-| [Withings](https://developer.withings.com/developer-guide/v3/integration-guide/public-health-data-api/get-access/oauth-web-flow/) | Set `WITHINGS_CLIENT_ID` and `WITHINGS_CLIENT_SECRET` for measurements. |
-| [YNAB](https://api.ynab.com/#oauth-applications) | Set `YNAB_CLIENT_ID` and `YNAB_CLIENT_SECRET`. LifeLake asks for read-only access. |
-| [Hevy](https://developers.hevy.com/authentication) | Use your own personal API key. For an OAuth app, set `HEVY_CLIENT_ID` and `HEVY_CLIENT_SECRET` and check [Hevy's integration terms](https://developers.hevy.com/terms). |
+| [X](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code) | Create a Native App with PKCE and paste its client ID. LifeLake requests posts, users, bookmarks and offline access. [API reads cost money](https://docs.x.com/x-api/getting-started/pricing). |
+| [Withings](https://developer.withings.com/developer-guide/v3/integration-guide/public-health-data-api/get-access/oauth-web-flow/) | Paste the client ID and secret for measurements. |
+| [YNAB](https://api.ynab.com/#oauth-applications) | Paste the client ID and secret. LifeLake asks for read-only access. |
+| [Hevy](https://developers.hevy.com/authentication) | Use your personal API key or choose OAuth and paste the client ID and secret. Check [Hevy's integration terms](https://developers.hevy.com/terms). |
 | [Garmin](https://developer.garmin.com/gc-developer-program/personal/personal-faq/) | Enter your Garmin Connect Personal API key. LifeLake exchanges it for short-lived access tokens until the key expires. |
 | [Bluesky](https://bsky.network/docs/api-directory/) | Public reads need no credentials. |
 
@@ -90,7 +92,7 @@ blood build lifelake.admin.main -o lifelake-admin
 2. Choose **Add source → Bluesky**. Review the prefilled settings and save.
 3. Open **bluesky.get_profile**, enter `{"actor":"bsky.app"}` and click **Run tool**.
 
-Without a master key the local admin keeps its original executable and environment variable editor. It saves variable names only. You can close it after setup.
+To paste credentials in the local admin, supply the same `LIFELAKE_MASTER_KEY` to both the admin and the stdio gateway and use the same config path. Without a master key the local admin keeps its executable and environment variable editor. It saves variable names only. You can close it after setup.
 
 ### Connect a stdio agent
 

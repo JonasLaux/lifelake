@@ -13,6 +13,7 @@
 *.vault.lock
 .lifelake/
 .env
+.env-backup
 /examples/hevy/hevy
 /connectors/bluesky/bluesky
 /connectors/garmin/garmin

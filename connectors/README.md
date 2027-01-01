@@ -81,7 +81,9 @@ The server reads `auth` from the installed `connector.json`. Set `kind` to `none
 }
 ```
 
-For OAuth see [X](x/connector.json) for a public client with PKCE, [YNAB](ynab/connector.json) for a confidential client, and [Withings](withings/connector.json) for a nested token response. Use HTTPS endpoints, a space- or comma-separated scope string as required by the provider, and environment variable **names** for client credentials. `token_env` names the variable that receives the current access token. The gateway handles the callback and renewal. The connector never needs the refresh token. [Garmin](garmin/connector.json) shows a key exchange.
+For OAuth see [X](x/connector.json) for a public client with PKCE, [YNAB](ynab/connector.json) for a confidential client, and [Withings](withings/connector.json) for a nested token response. Use HTTPS endpoints and a space- or comma-separated scope string as required by the provider. Set `client_id_env` and, for confidential clients, `client_secret_env` to environment variable **names**. These fields tell the admin which credentials to request and where to look for an optional server app.
+
+The gateway handles the callback and renewal with the app chosen for that source. Only the access token goes to the connector in `token_env`. For a `key_exchange` that returns a plain JWT, set `raw_jwt` to `true` as in [Garmin](garmin/connector.json). LifeLake uses the token's `exp` to schedule renewal. Other exchanges expect JSON.
 
 ### Executable contract
 
