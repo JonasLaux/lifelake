@@ -1,0 +1,65 @@
+namespace lifelake
+
+test "missing environment state contains names but never values" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("LIFELAKE_PRESENT", "redacted-value")
+        let config = std.json.decode<Config>(r#"{"sources":{"one":{"command":"read","env":["LIFELAKE_PRESENT","LIFELAKE_MISSING"]}}}"#)?
+        let missing = missing_env(config)
+        let names = missing.get("one")?
+        assert names.len() == 1
+        assert names[0] == "LIFELAKE_MISSING"
+        assert !names[0].contains("redacted-value")
+    }
+}
+
+test "stale config cannot overwrite the current file" {
+    provide { std.sys.MemFs } {
+        let path = "/lifelake.json"
+        let original = r#"{"sources":{"one":{"command":"read"}},"refresh_seconds":3600}"#
+        let current = r#"{"sources":{"two":{"command":"read"}},"refresh_seconds":3600}"#
+        std.sys.write_text(path, original)?
+        let previous = read_config(path)?
+        std.sys.write_text(path, current)?
+        let proposed = std.json.decode<Config>(original)?
+        let rejected = try {
+            let _ = save_config(path, SaveRequest { previous, config: proposed })?
+            false
+        } catch {
+            Invalid { reason } => reason.contains("changed"),
+        }
+        assert rejected
+        assert std.sys.Fs.read_text(path)? == current
+    }
+}
+
+test "state initializes the archive and returns safe summaries" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        let path = temp.join("lifelake.json")?
+        std.sys.write_text(path, r#"{"sources":{"one":{"command":"read","env":["LIFELAKE_MISSING"]}}}"#)?
+        let state = admin_action(path, "state", "{}")?
+        assert state.contains("LIFELAKE_MISSING")
+        assert state.contains("\"collections\":[]")
+        assert std.sys.Fs.exists(temp.join(".lifelake/records.sqlite")?)?
+    }
+}
+
+test "first launch needs no config and never replaces an unreadable config" {
+    provide { std.sys.MemFs } {
+        let path = "/lifelake.json"
+        let previous = admin_config(path)?
+        assert previous.sources.is_empty()
+        assert !std.sys.Fs.exists(path)?
+        let config = std.json.decode<Config>(r#"{"sources":{"one":{"command":"read"}}}"#)?
+        let saved = save_config(path, SaveRequest { previous, config })?
+        assert read_config(path)? == saved
+        std.sys.write_text(path, "{")?
+        let rejected = try {
+            let _ = save_config(path, SaveRequest { previous: Config { sources: Map.new<str, Source>() }, config: saved })?
+            false
+        } catch { Invalid { .. } => true }
+        assert rejected
+        assert std.sys.Fs.read_text(path)? == "{"
+    }
+}

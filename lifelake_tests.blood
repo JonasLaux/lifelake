@@ -1,0 +1,77 @@
+namespace lifelake
+
+test "configured sources get only their requested environment" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Stdio.Null } {
+        std.sys.Env.Test.set("ALLOW", "example")
+        std.sys.Env.Test.set("OTHER", "hidden")
+        std.sys.write_text("/lifelake.json", r#"{"sources":{"one":{"command":"read","env":["ALLOW"]},"two":{"command":"read"}}}"#)?
+        let config = settings("/lifelake.json")?
+        let one = config.commands.get("one")?
+        assert one.program == "/read"
+        assert one.env == .Some(["ALLOW=example"])
+        assert config.commands.get("two")?.env == .Some([])
+        assert config.interval == std.time.seconds(3600)
+    }
+}
+
+test "sync replaces by id, rolls back bad batches and hides removed sources" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        let path = temp.join("lifelake.json")?
+        std.sys.write_text(path, r#"{"sources":{"one":{"command":"read"}}}"#)?
+        let config = settings(path)?
+        initialize(config.database)?
+        let first = r#"{"collection":"notes","id":"a","data":{"v":1}}"#
+        let update = r#"{"collection":"notes","id":"a","data":{"v":2}}"#
+        ingest(config.database, "one", first)?
+        ingest(config.database, "one", update)?
+        ingest(config.database, "hidden", first)?
+        let failed = try {
+            ingest(config.database, "one", "$first\n{}")?
+            false
+        } catch {
+            std.json.Bad { .. } => true,
+            e => fail e
+        }
+        assert failed
+        let db = bsqlite.Database.open(config.database)?
+        defer { bsqlite.Database.close(move db) }
+        let summaries = collections(mut db, config)?
+        assert summaries.len() == 1
+        assert summaries[0].source == "one"
+        assert summaries[0].count == 1
+        let query = Query { source: "one", collection: "notes" }
+        assert records(mut db, config, query)?[0].data.encode() == r#"{"v":2}"#
+        query.source = "hidden"
+        assert try { let _ = records(mut db, config, query)?; false } catch { Invalid { .. } => true, e => fail e }
+    }
+}
+
+test "MCP reads a connector record over stdio and rejects an oversized page" {
+    provide { std.sys.Host } {
+        let temp = std.r#test.TempDir.new()?
+        defer { std.r#test.TempDir.close(move temp) ?? () }
+        let path = temp.join("lifelake.json")?
+        std.sys.write_text(path, r#"{"sources":{"one":{"command":"read"}}}"#)?
+        let config = settings(path)?
+        initialize(config.database)?
+        ingest(config.database, "one", r#"{"collection":"notes","id":"a","data":{"title":"First"}}"#)?
+        provide { std.sys.Stdio.Capture } {
+            std.sys.Stdio.Capture.feed_text("""
+                {"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-11-25","capabilities":{},"clientInfo":{"name":"test","version":"1"}}}
+                {"jsonrpc":"2.0","method":"notifications/initialized"}
+                {"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"read_records","arguments":{"source":"one","collection":"notes"}}}
+                {"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"read_records","arguments":{"source":"one","collection":"notes","limit":51}}}
+
+            """)
+            serve(config)?
+            let replies = std.sys.Stdio.Capture.stdout_text()?.lines()
+            assert replies.len() == 3
+            let content = std.json.Cursor.new(replies[1]).field("result")?.field("content")?
+            let text = content.index(0)?.field("text")?.as_str()?
+            assert std.json.Cursor.new(text).index(0)?.field("data")?.field("title")?.as_str()? == "First"
+            assert std.json.Cursor.new(replies[2]).field("result")?.field("isError")?.as_bool()?
+        }
+    }
+}

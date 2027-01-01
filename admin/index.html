@@ -1,0 +1,97 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="color-scheme" content="dark">
+  <title>Sources · LifeLake</title>
+  <link rel="stylesheet" href="/style.css">
+  <script defer src="/app.js"></script>
+</head>
+<body>
+  <header><div class="wrap bar">
+    <div class="brand">
+      <svg viewBox="0 0 36 32" width="36" height="32" fill="none" aria-hidden="true">
+        <path d="M2 12 13 1l8 8 5-5 8 8H2Z" fill="#8df4dc"/>
+        <path d="M2 16h10v3h12v-3h10v4h-7v3H9v-3H2z" fill="#44d8c2"/>
+        <path d="M7 25h6v2h10v-2h6v3h-5v3H12v-3H7z" fill="#419eb1"/>
+      </svg>LifeLake
+    </div>
+    <div class="actions"><span id="connection"><i class="dot"></i>Connecting</span>
+      <button id="settings" class="quiet" disabled><i data-icon="settings"></i>Settings</button>
+    </div>
+  </div></header>
+  <main class="wrap">
+    <div class="bar heading"><h1>Sources</h1>
+      <button class="primary" id="add" disabled><i data-icon="plus"></i>Add source</button>
+    </div>
+    <section id="problem" role="alert" hidden><h2 id="problemTitle"></h2><p id="problemText"></p><button id="reload">Try again</button></section>
+    <div id="workspace">
+      <aside id="chooser" aria-label="Sources">
+        <label class="search"><i data-icon="search"></i><input id="filter" type="search" aria-label="Find a source" placeholder="Find a source"></label>
+        <nav id="sources" aria-label="Select a source"></nav>
+        <select id="mobile" aria-label="Select a source"></select>
+      </aside>
+      <article id="detail" hidden>
+        <div class="lake">
+          <canvas width="440" height="100" aria-hidden="true"></canvas>
+          <div class="identity">
+            <h2 id="name"></h2>
+            <span id="status"></span>
+            <p id="welcome" hidden>Choose Add source to connect a local executable. LifeLake will store its records on this computer.</p>
+            <div id="sourceActions" class="actions">
+              <button id="sync"><i data-icon="sync"></i><span>Sync now</span></button>
+              <button id="edit" class="quiet"><i data-icon="edit"></i>Edit</button>
+            </div>
+          </div>
+        </div>
+        <div id="feedback" role="status" hidden></div>
+        <section id="setup" hidden>
+          <i data-icon="key"></i>
+          <div><h3>Environment variable missing</h3><p id="hint"></p></div>
+          <button class="quiet" id="guide">Setup help<i data-icon="right"></i></button>
+        </section>
+        <dl id="metadata">
+          <div><dt><i data-icon="terminal"></i>Executable</dt><dd><code id="command"></code></dd></div>
+          <div><dt><i data-icon="clock"></i>Refresh interval</dt><dd id="interval"></dd></div>
+          <div><dt><i data-icon="sync"></i>Last record sync</dt><dd id="last"></dd></div>
+        </dl>
+        <section class="library" id="library">
+          <div class="bar"><h2>Collections <span id="count"></span></h2>
+            <button id="refresh" class="quiet" title="Reload local data"><i data-icon="refresh"></i>Refresh</button>
+          </div>
+          <div id="collections"></div>
+        </section>
+      </article>
+    </div>
+  </main>
+  <dialog id="modal" aria-labelledby="modalTitle">
+    <div class="bar"><h2 id="modalTitle"></h2><button class="quiet close" aria-label="Close"><i data-icon="close"></i></button></div>
+    <form id="form">
+      <div id="sourceFields">
+        <label>Source name<input id="sourceName" required autocomplete="off" placeholder="journal"></label>
+        <label>Executable path<input id="executable" required autocomplete="off" placeholder="./connectors/journal" spellcheck="false"></label>
+        <p>Use a trusted executable. It runs with your permissions. Relative paths start at the config directory.</p>
+        <label>Environment variable names<input id="variables" autocomplete="off" spellcheck="false" placeholder="JOURNAL_KEY, JOURNAL_USER"></label>
+        <p>Enter names separated by commas. Keep secret values out of this form.</p>
+      </div>
+      <div id="schedule">
+        <label>Refresh interval in seconds<input type="number" id="seconds" min="1" max="9223372036" required></label>
+        <p>The MCP server runs all sources on startup, then waits this long between rounds. The admin app only syncs on request.</p>
+      </div>
+      <div id="help"></div>
+      <p class="error" role="alert" id="formError" hidden></p>
+      <div class="actions foot">
+        <button type="button" class="quiet danger" id="remove">Remove source</button>
+        <button type="button" class="quiet close">Cancel</button>
+        <button type="submit" class="primary" id="save">Save changes</button>
+      </div>
+    </form>
+  </dialog>
+  <dialog id="viewer" aria-labelledby="collection">
+    <div class="bar"><h2 id="collection"></h2><button class="quiet close" aria-label="Close"><i data-icon="close"></i></button></div>
+    <div id="records"></div>
+    <div class="bar pager"><button id="prev">Previous</button><span id="page" role="status"></span><button id="next">Next</button></div>
+  </dialog>
+</body>
+</html>

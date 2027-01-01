@@ -1,0 +1,36 @@
+namespace lifelake
+
+priv fn sync_source(config: Settings, name: str)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock }
+    fails { Invalid } {
+    try {
+        let .Some(cmd) = config.commands.get_view(name) else {
+            fail Invalid { reason: "Unknown source" }
+        }
+        // shortcut: buffer one sync up to 64 MiB, stream for larger sources.
+        let out = std.sys.run_bytes(cmd, 64 * 1024 * 1024)?
+        if out.truncated || out.timed_out || out.status != (std.sys.Exit.Code { code: 0 }) {
+            fail Invalid { reason: "Connector failed, timed out or exceeded the 64 MiB output limit" }
+        }
+        ingest(config.database, name, std.text.from_utf8(out.stdout)?)?
+    } catch {
+        Invalid { reason } => fail Invalid { reason },
+        e => fail Invalid { reason: "Connector output or storage was invalid" },
+    }
+}
+
+priv fn refresh(config: Settings)
+    needs { std.sys.Process, std.sys.Fs, std.sys.Clock, std.sys.Stdio, std.tasks.Tasks }
+    fails { std.tasks.Cancelled } {
+    while !std.tasks.scope_cancelled() {
+        for name in config.commands.keys_view() {
+            if std.tasks.scope_cancelled() { return }
+            try {
+                sync_source(config, name)?
+            } catch {
+                Invalid { reason } => std.sys.Stdio.eprintln("$name: $reason"),
+            }
+        }
+        std.tasks.sleep(config.interval)?
+    }
+}

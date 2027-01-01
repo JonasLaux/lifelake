@@ -1,0 +1,17 @@
+.blood/
+*.exe
+*.dll
+*.pdb
+*.lib
+*.exp
+*.o
+*.obj
+/lifelake
+/lifelake.json
+/.lifelake.json.lock
+.lifelake/
+.env
+/examples/hevy/hevy
+/lifelake-admin
+.env.*
+/export-notes

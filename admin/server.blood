@@ -1,0 +1,91 @@
+namespace lifelake
+
+priv const PORT: u16 = 7463
+
+priv fn authorized(origin: str, bearer: str, key: str) -> bool {
+    origin == "http://127.0.0.1:$PORT" && bearer == key
+}
+
+priv layer Admin(move path: str, move assets: str, move key: str): http.App
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Process } {
+    fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
+        b.add(.Get, "/", 0)?
+        b.add(.Get, "/style.css", 1)?
+        b.add(.Get, "/app.js", 2)?
+        b.add(.Get, "/fonts/geist-latin.woff2", 4)?
+        b.add(.Get, "/fonts/geist-latin-ext.woff2", 5)?
+        b.add(.Post, "/api/{action}", 3, http.RoutePolicy { max_body: .Some(131072) })?
+    }
+
+    fn handle(mut req: http.Request) -> http.Response {
+        if http.unmatched_response(req) is .Some(response) { return response }
+        let host = req.header("Host") ?? ""
+        if host != "127.0.0.1:$PORT" { return http.Response.status(403) }
+        let response = if req.route_id() == 3 {
+            if !authorized(req.header("Origin") ?? "", req.bearer() ?? "", key) {
+                return http.Response.status(403)
+            }
+            let action = req.param(0) ?? ""
+            let body = std.text.from_utf8_slice(req.body_bytes()) ?? return http.Response.status(400)
+            try {
+                let json = admin_action(path, action, body)?
+                http.Response.ok(move json).with_content_type("application/json")
+            } catch {
+                Invalid { reason } => http.Response.text(400, move reason)
+            }
+        } else if req.route_id() == 4 || req.route_id() == 5 {
+            let font = if req.route_id() == 4 { "geist-latin" } else { "geist-latin-ext" }
+            let bytes = std.sys.Fs.read(std.path.join(assets, "fonts/$font.woff2")) ?? return http.Response.status(404)
+            http.Response.bytes(200, move bytes).with_content_type("font/woff2")
+        } else {
+            let (file, mime) = match req.route_id() {
+                0 => ("index.html", "text/html"),
+                1 => ("style.css", "text/css"),
+                _ => ("app.js", "text/javascript")
+            }
+            let text = std.sys.Fs.read_text(std.path.join(assets, file)) ?? return http.Response.status(404)
+            http.Response.ok(move text).with_content_type("$mime; charset=utf-8")
+        }
+        response.with_header("Cache-Control", "no-store")
+            .with_header("X-Content-Type-Options", "nosniff")
+            .with_header("Referrer-Policy", "no-referrer")
+            .with_header("Content-Security-Policy", "default-src 'self'; base-uri 'none'; form-action 'none'; frame-ancestors 'none'; object-src 'none'")
+    }
+}
+
+pub fn start_admin() -> u8
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Random } {
+    try {
+        let home = std.path.parent(std.sys.Process.self_path()?) ?? "."
+        let path = std.sys.Env.var("LIFELAKE_CONFIG") ?? std.path.join(home, "lifelake.json")
+        let assets = std.path.join(home, "admin")
+        if !std.sys.Fs.exists(std.path.join(assets, "index.html"))? {
+            std.sys.Stdio.eprintln("Keep the admin directory beside lifelake-admin")
+            return 1
+        }
+        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
+        let listener = http.listen_on(http.LOOPBACK, PORT)?
+        defer { std.sys.Net.close(move listener) ?? () }
+        // Fragments stay in the browser. The UI clears the fragment before its first request.
+        std.sys.Stdio.eprintln("Open the private LifeLake link  http://127.0.0.1:$PORT/#$key")
+        provide { Admin(move path, move assets, move key) } {
+            http.serve_on(listener, http.ServeOptions {}, |_ms: u64| -> http.TickAction { .Continue })?
+        }
+        0
+    } catch {
+        e => { std.sys.Stdio.eprintln("Cannot start LifeLake admin. Check the files and port $PORT."); 1 }
+    }
+}
+
+test "admin requires the local browser origin and session key" {
+    let origin = "http://127.0.0.1:$PORT"
+    assert authorized(origin, "sample", "sample")
+    assert !authorized(origin, "", "sample")
+    assert !authorized("https://example.org", "sample", "sample")
+}
+
+namespace lifelake.admin
+
+pub fn main() -> u8 {
+    provide { std.sys.Host } { lifelake.start_admin() }
+}

@@ -1,0 +1,74 @@
+namespace hevy
+
+@derive(std.Json)
+priv struct Page {
+    page_count: u64
+    workouts: Vec<std.json.Value>
+}
+
+@derive(std.Json)
+priv struct Record {
+    collection: str = "workouts"
+    id: str
+    data: std.json.Value
+}
+
+priv fn sync(key: str)
+    needs { http.Client, std.sys.Stdio }
+    fails { http.ClientError, http.InvalidHeader, NotFound, std.sys.IoError } {
+    loop (page: u64 = 1) {
+        let url = "https://api.hevyapp.com/v1/workouts?page=$page&pageSize=10"
+        let request = http.ClientRequest.get(url).with_header("api-key", key)?
+        let result = http.Client.execute(request)?.filter_status_ok()?.json<Page>()?
+        for workout in result.workouts {
+            let .Some(id) = workout.get("id")?.as_str() else { fail NotFound {} }
+            if id.trim().is_empty() { fail NotFound {} }
+            let line = std.json.encode(Record { id: move id, data: workout.clone() })
+            line.push("\n")
+            std.sys.Stdio.write_out(line)?
+        }
+        if page >= result.page_count { break }
+        continue(page + 1)
+    }
+}
+
+pub fn main() -> u8 {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let key = std.sys.Env.var("HEVY_API_KEY") ?? ""
+        if key.trim().is_empty() {
+            std.sys.Stdio.eprintln("HEVY_API_KEY is required")
+            return 2
+        }
+        try {
+            sync(key)?
+            0
+        } catch {
+            e => { std.sys.Stdio.eprintln("Hevy sync failed"); 1 }
+        }
+    }
+}
+
+test "fetches both pages and emits full workouts as JSON Lines" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Stdio.Capture } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/v1/workouts?page=1&pageSize=10" }, 200,
+            r#"{"page":1,"page_count":2,"workouts":[{"id":"a","sets":[{"reps":8}]}]}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "/v1/workouts?page=2&pageSize=10" }, 200,
+            r#"{"page":2,"page_count":2,"workouts":[{"id":"b"}]}"#)
+        sync("test")?
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 2
+        for request in requests { assert request.headers.get("api-key") == .Some("test") }
+        let lines = std.sys.Stdio.Capture.stdout_text()?.lines()
+        assert lines.len() == 2
+        assert lines[0] == r#"{"collection":"workouts","id":"a","data":{"id":"a","sets":[{"reps":8}]}}"#
+        assert lines[1] == r#"{"collection":"workouts","id":"b","data":{"id":"b"}}"#
+    }
+}
+
+test "rejects a response without pagination metadata" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()), std.sys.Stdio.Capture } {
+        http.ClientStubCtrl.on_get("/v1/workouts", 200, r#"{"workouts":[]}"#)
+        assert try { sync("test")?; false } catch { http.ClientError.Response { .. } => true, e => fail e }
+        assert std.sys.Stdio.Capture.stdout_text()? == ""
+    }
+}

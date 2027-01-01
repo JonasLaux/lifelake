@@ -1,0 +1,123 @@
+namespace lifelake
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Source {
+    command: str
+    env: Vec<str> = []
+}
+
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Config {
+    sources: Map<str, Source>
+    refresh_seconds: i64 = 3600
+}
+
+priv struct Settings {
+    database: str
+    commands: Map<str, std.sys.Command>
+    interval: std.time.Duration
+}
+
+priv struct Invalid { reason: str }
+
+priv fn valid_env_name(name: str) -> bool {
+    if name.is_empty() { return false }
+    for i in 0..name.len() {
+        let c = name.byte(i)
+        let letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z') || c == '_'
+        let digit = c >= '0' && c <= '9'
+        if !letter && (i == 0 || !digit) { return false }
+    }
+    true
+}
+
+priv fn validate_config(config: Config) fails { Invalid } {
+    if config.sources.is_empty() {
+        fail Invalid { reason: "At least one source is required" }
+    }
+    if config.refresh_seconds < 1 || config.refresh_seconds > std.i64.MAX / 1_000_000_000 {
+        fail Invalid { reason: "refresh_seconds must be between 1 and 9223372036" }
+    }
+    for name in config.sources.keys_view() {
+        if name.trim().is_empty() {
+            fail Invalid { reason: "Source names may not be empty" }
+        }
+        let .Some(source) = config.sources.get_view(name) else { continue }
+        if source.command.trim().is_empty() {
+            fail Invalid { reason: "Every source needs a command" }
+        }
+        for variable in source.env {
+            if !valid_env_name(variable) {
+                fail Invalid { reason: "Environment entries must be variable names, never values" }
+            }
+        }
+    }
+}
+
+priv fn read_config(path: str) -> Config
+    needs { std.sys.Fs }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, Invalid } {
+    let config = std.json.decode<Config>(std.sys.Fs.read_text(path)?)?
+    validate_config(config)?
+    config
+}
+
+priv fn settings_from_config(path: str, config: Config, warn_missing: bool) -> Settings
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError } {
+    let dir = std.path.parent(std.sys.Fs.resolve(path)?) ?? "."
+    let commands = Map.new<str, std.sys.Command>()
+    for name in config.sources.keys_view() {
+        let .Some(source) = config.sources.get_view(name) else { continue }
+        let env = Vec.new<str>()
+        for variable in source.env {
+            let key = variable.clone()
+            if std.sys.Env.var(key) is .Some(value) {
+                env.push("$key=$value")
+            } else if warn_missing {
+                std.sys.Stdio.eprintln("$name: missing environment variable $key")
+            }
+        }
+        let cmd = std.sys.command(std.path.join(dir, source.command))
+        cmd.env = .Some(move env)
+        cmd.timeout_ns = 120_000_000_000
+        commands.insert(name.clone(), move cmd)
+    }
+    Settings {
+        database: std.path.join(dir, ".lifelake/records.sqlite"),
+        commands: move commands,
+        interval: std.time.seconds(config.refresh_seconds),
+    }
+}
+
+priv fn settings(path: str) -> Settings
+    needs { std.sys.Fs, std.sys.Env, std.sys.Stdio }
+    fails { std.sys.IoError, std.Malformed, std.json.Bad, Invalid } {
+    let config = read_config(path)?
+    settings_from_config(path, config, true)?
+}
+
+pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio } {
+    try {
+        let path = std.sys.Env.var("LIFELAKE_CONFIG") ??
+            std.path.join(std.path.parent(std.sys.Process.self_path()?) ?? ".", "lifelake.json")
+        let config = settings(path)?
+        initialize(config.database)?
+        provide { std.tasks.PoolTasks } {
+            scope {
+                let worker = fork { refresh(config)? }
+                defer { std.tasks.Task.cancel(move worker) }
+                serve(config)?
+            }
+        }
+        0
+    } catch {
+        std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot open LifeLake configuration or data directory"); 1 }
+        std.Malformed { .. } | std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid LifeLake configuration"); 1 }
+        Invalid { reason } => { std.sys.Stdio.eprintln(reason); 1 }
+        mcp.Error { .. } | mcp.stdio.Error { .. } => { std.sys.Stdio.eprintln("MCP server failed"); 1 }
+        e => { std.sys.Stdio.eprintln("Cannot initialize LifeLake database"); 1 }
+    }
+}
