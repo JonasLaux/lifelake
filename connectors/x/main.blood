@@ -1,0 +1,123 @@
+namespace x
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Profile {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Feed {
+    user_id: str
+    max_results: u64 = 10
+    pagination_token: Option<str> = .None
+    include_authors: bool = false
+}
+
+@derive(http.Query)
+priv struct Page {
+    max_results: u64
+    pagination_token: Option<str>
+}
+
+@derive(Copy)
+priv struct Invalid {}
+
+priv fn target(tool: str, args: str) -> str fails { Invalid } {
+    if tool == "get_me" {
+        let _ = std.json.decode<Profile>(args) ?? fail Invalid {}
+        return "me?user.fields=description,public_metrics"
+    }
+    let (path, minimum) = match tool {
+        "list_posts" => ("tweets", 5u64),
+        "list_mentions" => ("mentions", 5u64),
+        "list_bookmarks" => ("bookmarks", 1u64),
+        "home_timeline" => ("timelines/reverse_chronological", 1u64),
+        _ => fail Invalid {},
+    }
+    let input = std.json.decode<Feed>(args) ?? fail Invalid {}
+    let id = input.user_id
+    if id.is_empty() || id.len() > 19 { fail Invalid {} }
+    for i in 0..id.len() {
+        if !std.text.is_ascii_digit(id.byte(i)) { fail Invalid {} }
+    }
+    if input.max_results < minimum || input.max_results > 100 { fail Invalid {} }
+    if input.pagination_token is .Some(cursor) && cursor.trim().is_empty() { fail Invalid {} }
+    let page = Page { max_results: input.max_results, pagination_token: input.pagination_token }
+    // Author expansions can incur additional user reads.
+    let authors = if input.include_authors { "&expansions=author_id" } else { "" }
+    "$id/$path?${http.format_query(page)}&post.fields=created_at,public_metrics,note_post$authors"
+}
+
+priv fn run(tool: str, args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError, http.InvalidHeader } {
+    let path = target(tool, args)?
+    let req = http.ClientRequest.get("https://api.x.com/2/users/$path").with_bearer(token)?
+    http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
+}
+
+pub fn main() -> u8 {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let tool = std.sys.Env.var("LIFELAKE_TOOL") ?? ""
+        let args = std.sys.Env.var("LIFELAKE_ARGUMENTS") ?? "{}"
+        let token = std.sys.Env.var("X_ACCESS_TOKEN") ?? ""
+        if token.trim().is_empty() {
+            std.sys.Stdio.eprintln("X_ACCESS_TOKEN is required")
+            return 1
+        }
+        try {
+            std.sys.Stdio.write_out(run(tool, args, token)?.encode())?
+            0
+        } catch {
+            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); 2 }
+            e => { std.sys.Stdio.eprintln("X request failed"); 1 }
+        }
+    }
+}
+
+test "returns the signed-in profile and keeps large user IDs as strings" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let profile = r#"{"data":{"id":"9007199254740993123","username":"sample"}}"#
+        http.ClientStubCtrl.on(.Get, .Target { target: "/2/users/me?user.fields=description,public_metrics" }, 200, profile)
+        assert run("get_me", "{}", "token")?.encode() == profile
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].headers.get("Authorization") == .Some("Bearer token")
+    }
+}
+
+test "each feed uses a single GET and only expands authors when requested" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let response = r#"{"data":[{"id":"20","text":"sample"}],"meta":{"next_token":"next"}}"#
+        let fields = "&post.fields=created_at,public_metrics,note_post"
+        for (tool, path) in [("list_posts", "tweets"), ("list_mentions", "mentions"),
+                             ("list_bookmarks", "bookmarks"), ("home_timeline", "timelines/reverse_chronological")] {
+            http.ClientStubCtrl.on(.Get, .Target { target: "/2/users/9007199254740993123/$path?max_results=10$fields" }, 200, response)
+            assert run(tool, r#"{"user_id":"9007199254740993123"}"#, "token")?.encode() == response
+        }
+        http.ClientStubCtrl.on(.Get, .Target { target: "/2/users/42/bookmarks?max_results=1&pagination_token=a%26b%3Dc$fields&expansions=author_id" }, 200, response)
+        assert run("list_bookmarks", r#"{"user_id":"42","max_results":1,"pagination_token":"a&b=c","include_authors":true}"#, "token")?.encode() == response
+        assert http.ClientStubCtrl.requests().len() == 5
+    }
+}
+
+test "rejects invalid calls before a billable request" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for input in ["{}", r#"{"user_id":42}"#, r#"{"user_id":"1/../2"}"#, r#"{"user_id":"12345678901234567890"}"#,
+                      r#"{"user_id":"42","max_results":4}"#, r#"{"user_id":"42","max_results":101}"#,
+                      r#"{"user_id":"42","pagination_token":""}"#, r#"{"user_id":"42","extra":true}"#] {
+            assert try { let _ = run("list_posts", input, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        }
+        assert try { let _ = run("get_me", r#"{"id":"42"}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = run("unknown", "{}", "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "surfaces a rate limit without retrying" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on_get("/2/users/me", 429, "{}")
+        assert try { let _ = run("get_me", "{}", "token")?; false } catch { http.ClientError.Response { .. } => true, e => fail e }
+        assert http.ClientStubCtrl.requests().len() == 1
+    }
+}

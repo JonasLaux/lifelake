@@ -16,9 +16,10 @@ LifeLake saves connector settings only. It has no database, response cache or ba
 | [Garmin](connectors/garmin/) | Activities, individual activity details and daily summaries | [`GARMIN_ACCESS_TOKEN`](https://developer.garmin.com/gc-developer-program/personal/personal-faq/) |
 | [Hevy](connectors/hevy/) | Workout history and individual workouts | [`HEVY_API_KEY`](https://developers.hevy.com/authentication) |
 | [Withings](connectors/withings/) | Measurements over a time range | [`WITHINGS_ACCESS_TOKEN`](https://developer.withings.com/api-reference/) |
+| [X](connectors/x/) | Profile, posts, mentions, home timeline and bookmarks | [`X_ACCESS_TOKEN`](connectors/README.md#connect-x) |
 | [YNAB](connectors/ynab/) | Plans and their accounts | [`YNAB_ACCESS_TOKEN`](https://api.ynab.com/) |
 
-Each folder is an independent Blood package. Building a connector leaves it disabled until you add a source.
+Each folder is an independent Blood package. Building a connector leaves it disabled until you add a source. [X charges for API reads](https://docs.x.com/x-api/getting-started/pricing).
 
 ## Try it without an account
 

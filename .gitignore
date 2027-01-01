@@ -16,6 +16,7 @@
 /connectors/garmin/garmin
 /connectors/hevy/hevy
 /connectors/withings/withings
+/connectors/x/x
 /connectors/ynab/ynab
 /lifelake-admin
 .env.*

@@ -2,11 +2,11 @@
 
 A connector is a program that answers a tool call. A source is a name you give that program in `lifelake.json`. If you name the Hevy source `gym`, the agent sees `gym.list_workouts`.
 
-Build just the connector you need, or run this from the repository root to build all five.
+Build just the connector you need, or run this from the repository root to build all bundled connectors.
 
 ```sh
-for name in bluesky garmin hevy withings ynab; do
-  (cd "connectors/$name" && blood build -o "$name") || break
+for dir in connectors/*/; do
+  (cd "$dir" && blood build -o "$(basename "$dir")") || break
 done
 ```
 
@@ -26,10 +26,24 @@ These examples use the default source names. Replace the sample IDs with values 
 | `hevy.list_workouts` | `{"page":1,"pageSize":5}` | Up to 10 workouts per page |
 | `hevy.get_workout` | `{"id":"workout-id"}` | One workout with its exercises and sets |
 | `withings.list_measurements` | `{"startdate":1767225600,"enddate":1767311999,"meastype":1}` | Unix seconds. Omit `meastype` for all measurements. When `body.more` is 1, pass `body.offset` as `offset` |
+| `x.get_me` | `{}` | Signed-in profile. Reuse `data.id` as a string |
+| `x.list_posts` | `{"user_id":"42","max_results":5}` | Posts by this user, including replies and reposts |
+| `x.list_mentions` | `{"user_id":"42"}` | Posts mentioning this user |
+| `x.home_timeline` | `{"user_id":"42"}` | Signed-in user's home feed, newest first |
+| `x.list_bookmarks` | `{"user_id":"42"}` | Signed-in user's saved posts |
 | `ynab.list_plans` | `{}` | Plans accessible to the token |
 | `ynab.list_accounts` | `{"plan_id":"plan-id"}` | Accounts for one plan |
 
-For response fields and units, see the provider references for [Bluesky](https://docs.bsky.app/docs/api/app-bsky-feed-get-author-feed), [Garmin](https://developer.garmin.com/gc-developer-program/personal/swagger-docs/), [Hevy](https://developers.hevy.com/docs), [Withings](https://developer.withings.com/api-reference/) and [YNAB](https://api.ynab.com/).
+For response fields and units, see the provider references for [Bluesky](https://docs.bsky.app/docs/api/app-bsky-feed-get-author-feed), [Garmin](https://developer.garmin.com/gc-developer-program/personal/swagger-docs/), [Hevy](https://developers.hevy.com/docs), [Withings](https://developer.withings.com/api-reference/), [X](https://docs.x.com/x-api/users/get-posts) and [YNAB](https://api.ynab.com/).
+
+## Connect X
+
+1. Build with `(cd connectors/x && blood build -o x)` from the repository root.
+2. Obtain an [OAuth 2.0 user access token](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code) with `tweet.read` and `users.read`. Add [`bookmark.read`](https://docs.x.com/x-api/posts/bookmarks/quickstart/bookmarks-lookup) only if you want bookmarks. An app-only bearer token cannot identify your account.
+3. Set `X_ACCESS_TOKEN` in the environment of the admin and MCP client. Start both with a current token. LifeLake does not refresh it.
+4. Choose **Add source → X**, save and restart your MCP session. Call [`x.get_me`](https://docs.x.com/x-api/users/lookup/quickstart/authenticated-lookup) once and use its `data.id` in place of `"42"` above.
+
+[X bills by resource](https://docs.x.com/x-api/getting-started/pricing). Each tool makes one request. Feed calls default to 10 posts and skip author profiles unless you set `include_authors` to `true`. For another page, pass the previous response's `meta.next_token` as `pagination_token`.
 
 ## Write a connector
 
