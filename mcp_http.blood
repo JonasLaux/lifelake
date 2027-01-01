@@ -1,0 +1,65 @@
+namespace lifelake
+
+// Each HTTP request gets a fresh session. Only handshake-era requests need a ready session.
+priv fn bootstrap(version: mcp.Version) -> str {
+    "{\"jsonrpc\":\"2.0\",\"id\":\"lifelake-bootstrap\",\"method\":\"initialize\",\"params\":{\"protocolVersion\":\"${version.to_str()}\",\"capabilities\":{},\"clientInfo\":{\"name\":\"lifelake-http\",\"version\":\"0.2.0\"}}}"
+}
+
+priv const INITIALIZED: str = "{\"jsonrpc\":\"2.0\",\"method\":\"notifications/initialized\"}"
+
+priv fn is_initialize(body: str) -> bool {
+    let value = std.json.Value.parse(body) ?? return false
+    let .Some(method) = value.get_view("method") else { return false }
+    method.as_str() == .Some("initialize")
+}
+
+priv fn response(mut session: mcp.Session) -> http.Response {
+    let out = session.take_outbound()
+    let frame = out.swap_remove(0) ?? return http.Response.empty(202).with_header("Cache-Control", "no-store")
+    let body = frame.bytes.into_str_lossy()
+    http.Response.ok(move body)
+        .with_content_type("application/json")
+        .with_header("Cache-Control", "no-store")
+}
+
+priv fn handle_mcp_request(path: str, body: str, version: mcp.Version) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client }
+    fails { Invalid, mcp.Error } {
+    let config = runtime_config(path)?
+    let gateway = discover(path, move config)
+    let session = mcp.Session.new(
+        mcp.Session.Config.new("lifelake", "0.2.0"),
+        catalog(gateway)?,
+    )?
+
+    if version.era() is .Handshake && !is_initialize(body) {
+        let _ = session.feed(bootstrap(version))
+        let _ = session.take_outbound()
+        let _ = session.feed(INITIALIZED)
+        let _ = session.take_outbound()
+    }
+
+    let event = session.feed(body)
+    if move event is .Some(.CallTool(call)) {
+        let result = try {
+            mcp.Tool.Result.text(invoke(path, gateway, call.name, call.arguments_raw)?)
+        } catch {
+            Invalid { reason } => mcp.Tool.Result.error(move reason),
+        }
+        let _ = session.reply_tool(call.id, move result)
+    }
+    response(mut session)
+}
+
+priv fn handle_mcp(path: str, body: str, version: mcp.Version = .V2025_11_25) -> http.Response
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } {
+    try { handle_mcp_request(path, body, version)? } catch {
+        Invalid { .. } | mcp.Error { .. } => http.Response.error_json(500, "server_error", "LifeLake could not process the MCP request.")
+    }
+}
+
+test "HTTP bootstrap detection only treats initialize as a handshake" {
+    assert is_initialize(r#"{"jsonrpc":"2.0","id":1,"method":"initialize","params":{}}"#)
+    assert !is_initialize(r#"{"jsonrpc":"2.0","id":2,"method":"tools/list"}"#)
+    assert !is_initialize("[")
+}

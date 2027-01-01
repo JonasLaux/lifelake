@@ -1,1 +1,1 @@
-{"label":"Hevy","env":["HEVY_API_KEY"]}
+{"label":"Hevy","env":["HEVY_API_KEY"],"auth":{"kind":"oauth2","authorize_url":"https://hevy.com/oauth/authorize","token_url":"https://hevy.com/api/token","client_id_env":"HEVY_CLIENT_ID","client_secret_env":"HEVY_CLIENT_SECRET","token_env":"HEVY_ACCESS_TOKEN","key_env":"HEVY_API_KEY"}}

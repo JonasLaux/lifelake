@@ -20,6 +20,7 @@ priv struct Connection {
 priv struct Gateway {
     config: Config
     connections: Map<str, Connection>
+    managed: bool = false
 }
 
 priv fn executable(path: str, source: Source) -> str needs { std.sys.Fs } fails { Invalid } {
@@ -49,10 +50,12 @@ priv fn discover(path: str, move config: Config) -> Gateway needs { std.sys.Fs, 
         let .Some(source) = config.sources.get_view(name) else { continue }
         let info = Connection {}
         for variable in source.env {
+            if !source.connector.is_empty() { break }
             let key = variable.clone()
             if (std.sys.Env.var(key) ?? "").trim().is_empty() { info.missing.push(move key) }
         }
         try {
+            if source.command.is_empty() { fail Invalid { reason: "Connector is no longer installed." } }
             let program = executable(path, source)?
             info.tools = manifest(name, program)?
             let stat = std.sys.Fs.stat(program) ?? fail Invalid { reason: "Executable not found. Check the path or build the connector." }
@@ -62,11 +65,11 @@ priv fn discover(path: str, move config: Config) -> Gateway needs { std.sys.Fs, 
         } catch { Invalid { reason } => { info.problem = reason } }
         connections.insert(name.clone(), move info)
     }
-    Gateway { config, connections }
+    Gateway { config, connections, managed: vault_enabled() }
 }
 
 priv fn invoke(path: str, gateway: Gateway, name: str, arguments: str) -> str
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env }
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client }
     fails { Invalid } {
     let parts = std.text.split_once(name, ".") ?? fail Invalid { reason: "Unknown tool." }
     let .Some(info) = gateway.connections.get_view(parts.before) else { fail Invalid { reason: "Unknown source." } }
@@ -79,11 +82,15 @@ priv fn invoke(path: str, gateway: Gateway, name: str, arguments: str) -> str
     let .Some(source) = gateway.config.sources.get_view(parts.before) else { fail Invalid { reason: "Unknown source." } }
     let operation = parts.after
     let env: Vec<str> = ["LIFELAKE_TOOL=$operation", "LIFELAKE_ARGUMENTS=$arguments"]
-    for variable in source.env {
-        let key = variable.clone()
-        let value = std.sys.Env.var(key) ?? ""
-        if value.trim().is_empty() { fail Invalid { reason: "Missing environment variable $key." } }
-        env.push("$key=$value")
+    if !source.connector.is_empty() {
+        if managed_variable(path, parts.before, source)? is .Some(variable) { env.push(move variable) }
+    } else {
+        for variable in source.env {
+            let key = variable.clone()
+            let value = std.sys.Env.var(key) ?? ""
+            if value.trim().is_empty() { fail Invalid { reason: "Missing environment variable $key." } }
+            env.push("$key=$value")
+        }
     }
     let cmd = std.sys.command(executable(path, source)?)
     cmd.env = .Some(move env)

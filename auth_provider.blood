@@ -1,0 +1,199 @@
+namespace lifelake
+
+// Connector-owned authentication metadata. The gateway reads this without knowing a provider name.
+@derive(std.Json, Eq)
+@std.Json(deny_unknown_fields)
+priv struct Auth {
+    kind: str = "none"
+    authorize_url: str = ""
+    token_url: str = ""
+    client_id_env: str = ""
+    client_secret_env: str = ""
+    scope: str = ""
+    token_env: str = ""
+    key_env: str = ""
+    token_header: str = "ApiKey"
+    action: str = ""
+    response_path: str = ""
+    success_field: str = ""
+    pkce: bool = false
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Tokens {
+    access_token: str
+    refresh_token: str = ""
+    expires_in: u64 = 3600
+}
+
+@derive(http.Query)
+priv struct AuthorizeParams {
+    response_type: str
+    client_id: str
+    redirect_uri: str
+    scope: Option<str> = .None
+    state: str
+    code_challenge: Option<str> = .None
+    code_challenge_method: Option<str> = .None
+}
+
+@derive(http.Query)
+priv struct TokenParams {
+    action: Option<str> = .None
+    grant_type: str
+    code: Option<str> = .None
+    refresh_token: Option<str> = .None
+    client_id: str
+    client_secret: Option<str> = .None
+    redirect_uri: Option<str> = .None
+    code_verifier: Option<str> = .None
+}
+
+priv fn env(name: str) -> str needs { std.sys.Env } {
+    if name.is_empty() { return "" }
+    std.sys.Env.var(name) ?? ""
+}
+
+priv fn client_id(auth: Auth) -> str needs { std.sys.Env } fails { Invalid } {
+    let value = env(auth.client_id_env)
+    if value.trim().is_empty() { fail Invalid { reason: "Missing OAuth client ID." } }
+    value
+}
+
+// Build the provider URL and never include a client secret in it.
+priv fn authorize_url(auth: Auth, redirect: str, state: str, verifier: str) -> str
+    needs { std.sys.Env }
+    fails { Invalid } {
+    if auth.kind != "oauth2" || auth.authorize_url.trim().is_empty() || redirect.trim().is_empty() || state.trim().is_empty() {
+        fail Invalid { reason: "OAuth authorization metadata is incomplete." }
+    }
+    let id = client_id(auth)?
+    let challenge = if auth.pkce {
+        if verifier.trim().is_empty() { fail Invalid { reason: "OAuth PKCE verifier is missing." } }
+        std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
+    } else { "" }
+    let params = AuthorizeParams {
+        response_type: "code",
+        client_id: id,
+        redirect_uri: redirect.clone(),
+        scope: if auth.scope.is_empty() { .None } else { .Some(auth.scope.clone()) },
+        state: state.clone(),
+        code_challenge: if auth.pkce { .Some(challenge) } else { .None },
+        code_challenge_method: if auth.pkce { .Some("S256") } else { .None },
+    }
+    "${auth.authorize_url}?${http.format_query(params)}"
+}
+
+priv fn token_result(auth: Auth, response: std.json.Value) -> Tokens fails { Invalid } {
+    if !auth.success_field.is_empty() {
+        let status = try { response.get(auth.success_field)? } catch { e => fail Invalid { reason: "Provider token exchange failed." } }
+        if status.as_i64() != .Some(0) && status.as_u64() != .Some(0) { fail Invalid { reason: "Provider token exchange failed." } }
+    }
+    let body = if auth.response_path.is_empty() {
+        response.clone()
+    } else {
+        try { response.get(auth.response_path)? } catch { e => fail Invalid { reason: "Provider token response was malformed." } }
+    }
+    let .Some(access) = body.get_view("access_token") else { fail Invalid { reason: "Provider token response was missing an access token." } }
+    let .Some(access) = access.as_str_view() else { fail Invalid { reason: "Provider token response was malformed." } }
+    if access.trim().is_empty() { fail Invalid { reason: "Provider token response was missing an access token." } }
+    let refresh = match body.get_view("refresh_token") {
+        .Some(value) => value.as_str() ?? "",
+        .None => "",
+    }
+    let expires = match body.get_view("expires_in") {
+        .Some(value) => value.as_u64() ?? 3600,
+        .None => 3600,
+    }
+    Tokens { access_token: access.to_owned(), refresh_token: refresh, expires_in: expires }
+}
+
+priv struct Grant {
+    redirect: str = ""
+    code: str = ""
+    verifier: str = ""
+    refresh: str = ""
+    key: str = ""
+}
+
+priv fn token_request(auth: Auth, input: Grant) -> http.ClientRequest
+    needs { std.sys.Env } fails { Invalid, http.InvalidHeader } {
+    let request = http.ClientRequest.post(auth.token_url)
+    if auth.kind == "key_exchange" {
+        if input.key.is_empty() { fail Invalid { reason: "A personal API key is required." } }
+        return request.with_header("Authorization", "${auth.token_header} ${input.key}")?
+    }
+    if auth.kind != "oauth2" || (input.refresh.is_empty() && input.code.is_empty()) {
+        fail Invalid { reason: "OAuth code or refresh token is missing." }
+    }
+    let secret = env(auth.client_secret_env)
+    if !auth.client_secret_env.is_empty() && secret.trim().is_empty() { fail Invalid { reason: "Missing OAuth client secret." } }
+    let params = TokenParams {
+        action: if auth.action.is_empty() { .None } else { .Some(auth.action.clone()) },
+        grant_type: if input.code.is_empty() { "refresh_token" } else { "authorization_code" },
+        code: if input.code.is_empty() { .None } else { .Some(input.code.clone()) },
+        refresh_token: if input.refresh.is_empty() { .None } else { .Some(input.refresh.clone()) },
+        client_id: client_id(auth)?,
+        client_secret: if secret.is_empty() { .None } else { .Some(secret) },
+        redirect_uri: if input.code.is_empty() { .None } else { .Some(input.redirect.clone()) },
+        code_verifier: if auth.pkce && !input.code.is_empty() { .Some(input.verifier.clone()) } else { .None },
+    }
+    request.with_header("Content-Type", "application/x-www-form-urlencoded")?
+        .with_text_body(http.format_query(params))
+}
+
+priv fn exchange(auth: Auth, input: Grant) -> Tokens needs { std.sys.Env, http.Client } fails { Invalid } {
+    try {
+        let request = token_request(auth, input)?
+        token_result(auth, http.Client.execute(request)?.filter_status_ok()?.json<std.json.Value>()?)?
+    } catch {
+        Invalid { reason } => fail Invalid { reason },
+        e => fail Invalid { reason: "Token exchange failed. Check the provider settings and reconnect." },
+    }
+}
+
+test "PKCE authorization URLs are encoded and never contain a secret" {
+    provide { std.sys.Env.Test } {
+        std.sys.Env.Test.set("CLIENT_ID", "client with spaces")
+        let auth = Auth { kind: "oauth2", authorize_url: "https://provider.test/authorize", client_id_env: "CLIENT_ID", scope: "read write", pkce: true }
+        let url = authorize_url(auth, "https://lake.test/callback?x=1", "state & value", "verifier")?
+        assert url.contains("response_type=code")
+        assert url.contains("client_id=client%20with%20spaces")
+        assert url.contains("code_challenge_method=S256")
+        assert url.contains("scope=read%20write")
+        assert !url.contains("CLIENT_SECRET")
+    }
+}
+
+test "OAuth code and refresh exchanges use generic form fields and nested responses" {
+    provide { std.sys.Env.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        std.sys.Env.Test.set("CLIENT_ID", "id")
+        std.sys.Env.Test.set("CLIENT_SECRET", "secret")
+        let auth = Auth { kind: "oauth2", token_url: "https://provider.test/token", client_id_env: "CLIENT_ID", client_secret_env: "CLIENT_SECRET", action: "requesttoken", response_path: "body", success_field: "status", pkce: true }
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"status":0,"body":{"access_token":"access","refresh_token":"next","expires_in":123}}"#)
+        let code = exchange(auth, Grant { redirect: "https://lake.test/callback", code: "code", verifier: "verifier" })?
+        assert code.access_token == "access" && code.refresh_token == "next" && code.expires_in == 123
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"status":0,"body":{"access_token":"new"}}"#)
+        let renewed = exchange(auth, Grant { refresh: "refresh" })?
+        assert renewed.access_token == "new"
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 2
+        assert requests[0].body == (http.ClientBody.Text { data: "action=requesttoken&grant_type=authorization_code&code=code&client_id=id&client_secret=secret&redirect_uri=https%3A%2F%2Flake.test%2Fcallback&code_verifier=verifier" })
+        assert requests[1].body == (http.ClientBody.Text { data: "action=requesttoken&grant_type=refresh_token&refresh_token=refresh&client_id=id&client_secret=secret" })
+    }
+}
+
+test "key exchanges use an ApiKey authorization header and reject failed envelopes" {
+    provide { std.sys.Env.Test, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let auth = Auth { kind: "key_exchange", token_url: "https://provider.test/token", response_path: "body", success_field: "status" }
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"status":0,"body":{"access_token":"access"}}"#)
+        let tokens = exchange(auth, Grant { key: "key" })?
+        assert tokens.access_token == "access"
+        assert http.ClientStubCtrl.requests()[0].headers.get("Authorization") == .Some("ApiKey key")
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"status":342}"#)
+        assert try { let _ = exchange(auth, Grant { key: "key" })?; false } catch { Invalid { .. } => true }
+    }
+}

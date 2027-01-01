@@ -1,0 +1,118 @@
+namespace lifelake
+
+priv layer TestExecutable: std.sys.Process needs { std.sys.Process } {
+    fn self_path() -> str fails { std.sys.IoError } { "/app/lifelake" }
+    ..
+}
+
+priv fn install_test_connector(auth: str) needs { std.sys.Fs, std.sys.Env.TestControl } fails { std.sys.IoError } {
+    std.sys.Env.Test.set("LIFELAKE_MASTER_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+    std.sys.Fs.create_dir("/app")?
+    std.sys.Fs.create_dir("/app/connectors")?
+    std.sys.Fs.create_dir("/app/connectors/books")?
+    std.sys.write_text("/app/connectors/books/connector.json", "{\"label\":\"Books\",\"auth\":$auth}")?
+}
+
+test "OAuth binds state and provider, consumes callbacks once and rotates the saved token" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
+              std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        install_test_connector(r#"{"kind":"oauth2","client_id_env":"APP_ID","client_secret_env":"APP_SECRET","token_env":"TOKEN","authorize_url":"https://example.org/auth","token_url":"https://example.org/token","pkce":true,"scope":"read"}"#)?
+        let path = "/app/lifelake.json"
+        let pending = Pending {}
+        let request = Connect { name: "books", connector: "books" }
+        assert try { let _ = connect_source(path, request, mut pending)?; false } catch { Invalid { .. } => true }
+        std.sys.Env.Test.set("APP_ID", "foo")
+        std.sys.Env.Test.set("APP_SECRET", "test-secret")
+        let redirect = connect_source(path, request, mut pending)?
+        assert redirect.url.starts_with("https://example.org/auth?")
+        assert redirect.url.contains("code_challenge_method=S256")
+        assert !redirect.url.contains("test-secret")
+        assert runtime_config(path)?.sources.is_empty()
+        let input = Finish { connector: "books", state: "wrong", code: "demo" }
+        assert try { let _ = finish_source(path, input, mut pending)?; false } catch { Invalid { .. } => true }
+        input.state = pending.state.clone()
+        input.connector = "other"
+        assert try { let _ = finish_source(path, input, mut pending)?; false } catch { Invalid { .. } => true }
+        assert http.ClientStubCtrl.requests().is_empty()
+        input.connector = "books"
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"access_token":"initial","refresh_token":"first","expires_in":120}"#)
+        assert finish_source(path, input, mut pending)?.name == "books"
+        assert try { let _ = finish_source(path, input, mut pending)?; false } catch { Invalid { .. } => true }
+        let source = runtime_config(path)?.sources.get("books")?
+        assert managed_variable(path, "books", source)? == .Some("TOKEN=initial")
+        assert http.ClientStubCtrl.requests().len() == 1
+        std.sys.Clock.Test.advance(std.time.seconds(120))
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"access_token":"renewed","refresh_token":"second","expires_in":120}"#)
+        assert managed_variable(path, "books", source)? == .Some("TOKEN=renewed")
+        assert managed_variable(path, "books", source)? == .Some("TOKEN=renewed")
+        assert logins(path)?.get("books")?.refresh == "second"
+        assert http.ClientStubCtrl.requests().len() == 2
+        let state = admin_action(path, "state", "{}")?
+        assert !state.contains("renewed") && !state.contains("second") && !state.contains("test-secret")
+        let _ = connection_action(path, "disconnect", r#"{"name":"books"}"#, mut pending)?
+        assert runtime_config(path)?.sources.is_empty()
+        assert try { let _ = managed_variable(path, "books", source)?; false } catch { Invalid { .. } => true }
+        assert !std.sys.Fs.exists(path)?
+    }
+}
+
+test "managed mode only connects installed programs and never exposes a saved API key" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
+              std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        install_test_connector(r#"{"kind":"api_key","key_env":"BOOKS_KEY"}"#)?
+        let path = "/app/lifelake.json"
+        let pending = Pending {}
+        let input = r#"{"name":"test","connector":"books","secret":"demo-key"}"#
+        assert try { let _ = admin_action(path, "save", "{}")?; false } catch { Invalid { .. } => true }
+        assert try { let _ = connection_action(path, "connect", r#"{"name":"x","connector":"../tmp","secret":"k"}"#, mut pending)?; false } catch { Invalid { .. } => true }
+        assert try { let _ = connection_action(path, "connect", r#"{"name":"x","connector":"books","command":"/tmp/x","secret":"k"}"#, mut pending)?; false } catch { Invalid { .. } => true }
+        let response = connection_action(path, "connect", input, mut pending)?
+        assert !response.contains("demo-key")
+        assert !admin_action(path, "state", "{}")?.contains("demo-key")
+        assert try { let _ = connection_action(path, "connect", input, mut pending)?; false } catch { Invalid { .. } => true }
+        let source = runtime_config(path)?.sources.get("test")?
+        assert managed_variable(path, "test", source)? == .Some("BOOKS_KEY=demo-key")
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "key exchange forwards only the access token and retries an expired grant without losing its key" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
+              std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        install_test_connector(r#"{"kind":"key_exchange","token_env":"TOKEN","token_url":"https://example.org/token","token_header":"ApiKey"}"#)?
+        let path = "/app/lifelake.json"
+        let pending = Pending {}
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"access_token":"initial","expires_in":120}"#)
+        let _ = connect_source(path, Connect { name: "books", connector: "books", secret: "original-key" }, mut pending)?
+        let source = runtime_config(path)?.sources.get("books")?
+        assert managed_variable(path, "books", source)? == .Some("TOKEN=initial")
+        assert http.ClientStubCtrl.request_count() == 1
+        std.sys.Clock.Test.advance(std.time.seconds(120))
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 403, "private provider error")
+        assert try { let _ = managed_variable(path, "books", source)?; false } catch {
+            Invalid { reason } => !reason.contains("private provider error") && !reason.contains("original-key"),
+        }
+        http.ClientStubCtrl.clear_routes()
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"access_token":"renewed","expires_in":120}"#)
+        assert managed_variable(path, "books", source)? == .Some("TOKEN=renewed")
+        assert http.ClientStubCtrl.requests()[2].headers.get("Authorization") == .Some("ApiKey original-key")
+    }
+}
+
+test "an expired sign-in cannot exchange a code or create a connection" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
+              std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        install_test_connector(r#"{"kind":"oauth2","client_id_env":"APP_ID","token_env":"TOKEN","authorize_url":"https://example.org/auth","token_url":"https://example.org/token","pkce":true}"#)?
+        std.sys.Env.Test.set("APP_ID", "foo")
+        let path = "/app/lifelake.json"
+        let pending = Pending {}
+        let _ = connect_source(path, Connect { name: "books", connector: "books" }, mut pending)?
+        let response = Finish { connector: "books", code: "demo", state: pending.state.clone() }
+        std.sys.Clock.Test.advance(std.time.seconds(600))
+        assert try { let _ = finish_source(path, response, mut pending)?; false } catch { Invalid { .. } => true }
+        assert http.ClientStubCtrl.requests().is_empty()
+        assert runtime_config(path)?.sources.is_empty()
+    }
+}

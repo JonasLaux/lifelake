@@ -20,6 +20,8 @@ priv struct Preset {
     label: str
     env: Vec<str> = []
     command: str = ""
+    auth: Auth = Auth {}
+    setup: str = ""
 }
 
 // Listing a connector only fills in a form. Only saved sources reach MCP.
@@ -35,9 +37,9 @@ priv fn presets(home: str, config: str) -> Map<str, Preset> needs { std.sys.Fs }
         let preset = std.json.decode<Preset>(raw) ?? continue
         if preset.label.trim().is_empty() { continue }
         let invalid = for key in preset.env {
-            if !valid_name(key, true) { break true }
+            if !valid_variable(key) { break true }
         } else { false }
-        if invalid { continue }
+        if invalid || !valid_metadata(preset.auth) { continue }
         preset.command = if local { "$folder/$id" } else { std.path.join(home, "$folder/$id") }
         result.insert(id.clone(), move preset)
     }
@@ -75,18 +77,18 @@ priv fn save_config(path: str, move request: SaveRequest) -> Config
 }
 
 priv fn admin_action(path: str, action: str, body: str) -> str
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process }
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client }
     fails { Invalid } {
     if action == "connectors" {
-        let binary = std.sys.Process.self_path() ?? fail Invalid { reason: "Cannot locate the admin executable." }
-        return std.json.encode(presets(std.path.parent(binary) ?? ".", path))
+        return std.json.encode(available(path)?)
     }
     let config = match action {
         "save" => {
+            if vault_enabled() { fail Invalid { reason: "Use Connect or Disconnect to manage installed connectors." } }
             let request = std.json.decode<SaveRequest>(body) ?? fail Invalid { reason: "Save expects previous and config objects." }
             save_config(path, move request)?
         }
-        "state" | "call" => admin_config(path)?,
+        "state" | "call" => runtime_config(path)?,
         _ => fail Invalid { reason: "Unknown admin action." },
     }
     let gateway = discover(path, move config)

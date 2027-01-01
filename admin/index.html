@@ -25,7 +25,7 @@
     <div class="bar heading"><h1>Sources</h1>
       <button class="primary" id="add" disabled><i data-icon="plus"></i>Add source</button>
     </div>
-    <section id="problem" role="alert" hidden><h2 id="problemTitle"></h2><p id="problemText"></p><button id="reload">Try again</button></section>
+    <section id="problem" role="alert" hidden><h2 id="problemTitle"></h2><p id="problemText"></p><form id="tokenForm" hidden><label>Server admin token<input id="adminToken" type="password" autocomplete="off" spellcheck="false"></label><p>This tab remembers the token until you close it.</p><button class="primary" type="submit">Open admin</button></form><button id="reload">Try again</button></section>
     <div id="workspace">
       <aside id="chooser" aria-label="Sources">
         <label class="search"><i data-icon="search"></i><input id="filter" type="search" aria-label="Find a source" placeholder="Find a source"></label>
@@ -38,9 +38,10 @@
           <div class="identity">
             <h2 id="name"></h2>
             <span id="status"></span>
-            <p id="welcome" hidden>Add a local connector to make its tools available to your agent.</p>
+            <p id="welcome" hidden>Choose Add source to make a connector’s tools available to your agent.</p>
             <div id="sourceActions" class="actions">
               <button id="edit"><i data-icon="edit"></i>Edit source</button>
+              <button id="disconnect" class="quiet danger" hidden>Disconnect</button>
             </div>
           </div>
         </div>
@@ -51,8 +52,8 @@
           <button class="quiet" id="guide">Setup help<i data-icon="right"></i></button>
         </section>
         <dl id="metadata">
-          <div><dt><i data-icon="terminal"></i>Executable</dt><dd><code id="command"></code></dd></div>
-          <div><dt><i data-icon="key"></i>Environment</dt><dd><code id="env"></code></dd></div>
+          <div><dt><i data-icon="terminal"></i><span id="commandLabel">Executable</span></dt><dd><code id="command"></code></dd></div>
+          <div><dt><i data-icon="key"></i><span id="envLabel">Environment</span></dt><dd><code id="env"></code></dd></div>
         </dl>
         <section class="library" id="library">
           <div class="bar"><h2>MCP tools <span id="count"></span></h2></div>
@@ -72,6 +73,15 @@
         <p>Use a trusted executable with a matching .tools.json file. It runs with your permissions. Paths start at the config directory.</p>
         <label>Environment variable names<input id="variables" autocomplete="off" spellcheck="false" placeholder="JOURNAL_KEY, JOURNAL_USER"></label>
         <p>Enter names separated by commas. Keep secret values out of this form.</p>
+      </div>
+      <div id="managedFields" hidden>
+        <label>Connector<select id="managedConnector"></select></label>
+        <label>Source name<input id="managedName" required maxlength="96" pattern="[A-Za-z0-9_\-]+" autocomplete="off" placeholder="my-x"></label>
+        <div id="authDetails"></div>
+        <label id="authModeField" hidden>Connection method<select id="authMode"><option value="oauth2">Sign in</option><option value="key">Use a personal key</option></select></label>
+        <label id="authSecretField" hidden><span id="authSecretLabel">Personal API key</span><input id="authSecret" type="password" autocomplete="off" spellcheck="false"></label>
+        <div id="authSetup"></div>
+        <p id="authCallback" hidden></p>
       </div>
       <div id="help"></div>
       <p class="error" role="alert" id="formError" hidden></p>

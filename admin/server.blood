@@ -2,14 +2,63 @@ namespace lifelake
 
 priv const PORT: u16 = 7463
 
-priv fn authorized(origin: str, bearer: str, key: str) -> bool {
-    origin == "http://127.0.0.1:$PORT" && bearer == key
+priv struct Server {
+    origin: str
+    authority: str
+    admin: str
+    agent: str
+    listen: u32
 }
 
-priv layer Admin(move path: str, move assets: str, move key: str): http.App
-    needs { std.sys.Fs, std.sys.Env, std.sys.Process } {
+priv fn server_settings() -> Server needs { std.sys.Env, std.sys.Random } fails { Invalid } {
+    let origin = service_origin()
+    let url = http.parse_url(origin) ?? fail Invalid { reason: "Invalid LIFELAKE_ORIGIN." }
+    let parts = std.text.split_once(origin, "://") ?? fail Invalid { reason: "Invalid LIFELAKE_ORIGIN." }
+    if parts.after.contains("/") || parts.after.contains("#") || parts.after.contains("?") ||
+        (url.scheme != .Https && url.host != "127.0.0.1" && url.host != "localhost") {
+        fail Invalid { reason: "Set LIFELAKE_ORIGIN to an HTTPS origin or loopback URL without a trailing slash." }
+    }
+    let listen = match std.sys.Env.var("LIFELAKE_LISTEN") ?? "127.0.0.1" {
+        "127.0.0.1" => http.LOOPBACK,
+        "0.0.0.0" => http.ANY_ADDR,
+        _ => fail Invalid { reason: "LIFELAKE_LISTEN must be 127.0.0.1 or 0.0.0.0." },
+    }
+    let key = std.sys.Env.var("LIFELAKE_ADMIN_TOKEN") ?? ""
+    let agent = std.sys.Env.var("LIFELAKE_MCP_TOKEN") ?? ""
+    let master = std.sys.Env.var("LIFELAKE_MASTER_KEY") ?? ""
+    if listen != http.LOOPBACK || url.scheme == .Https {
+        if key.is_empty() || !vault_enabled() {
+            fail Invalid { reason: "Set an admin token and master key before enabling remote access." }
+        }
+    }
+    for value in [key.clone(), agent.clone(), master.clone()] {
+        if value.is_empty() { continue }
+        if value.len() != 64 || (std.enc.hex_decode_vec(value) ?? []).len() != 32 {
+            fail Invalid { reason: "Each LifeLake token and master key must be 64 hexadecimal characters." }
+        }
+    }
+    if (!key.is_empty() && (key == agent || key == master)) || (!agent.is_empty() && agent == master) {
+        fail Invalid { reason: "Use different values for admin, MCP and encryption." }
+    }
+    let admin = if key.is_empty() { random_hex()? } else { key }
+    Server { origin, authority: parts.after, admin, agent, listen }
+}
+
+priv fn authorized(origin: str, bearer: str, server: Server, mcp_request: bool) -> bool {
+    if mcp_request {
+        return !server.agent.is_empty() && (origin.is_empty() || origin == server.origin)
+            && std.crypto.ct_eq(bearer, server.agent)
+    }
+    origin == server.origin && std.crypto.ct_eq(bearer, server.admin)
+}
+
+priv layer Admin(move path: str, move assets: str, move server: Server): http.App
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Random, std.sys.Clock, http.Client } {
+    let pending: std.sync.Shared<std.sync.Mutex<Pending>> = std.sync.Shared.new_mutex<Pending>(Pending {})
     fn routes(mut b: http.RouterBuilder) fails { http.RouteConflict } {
         b.add(.Get, "/", 0)?
+        b.add(.Get, "/oauth/callback/{connector}", 6)?
+        b.add(.Post, "/mcp", 7, http.RoutePolicy { max_body: .Some(131072) })?
         b.add(.Get, "/style.css", 1)?
         b.add(.Get, "/app.js", 2)?
         b.add(.Get, "/fonts/geist-latin.woff2", 4)?
@@ -20,26 +69,42 @@ priv layer Admin(move path: str, move assets: str, move key: str): http.App
     fn handle(mut req: http.Request) -> http.Response {
         if http.unmatched_response(req) is .Some(response) { return response }
         let host = req.header("Host") ?? ""
-        if host != "127.0.0.1:$PORT" { return http.Response.status(403) }
-        let response = if req.route_id() == 3 {
-            if !authorized(req.header("Origin") ?? "", req.bearer() ?? "", key) {
+        if host != server.authority { return http.Response.status(403) }
+        let response = if req.route_id() == 3 || req.route_id() == 7 {
+            let agent = req.route_id() == 7
+            if agent && server.agent.is_empty() { return http.Response.status(404) }
+            let origin = req.header("Origin") ?? ""
+            if !origin.is_empty() && origin != server.origin { return http.Response.status(403) }
+            if !authorized(origin, req.bearer() ?? "", server, agent) {
+                if agent { return http.Response.status(401).with_header("WWW-Authenticate", "Bearer") }
                 return http.Response.status(403)
             }
-            let action = req.param(0) ?? ""
+            let media = req.header("Content-Type") ?? ""
+            if media != "application/json" && !media.starts_with("application/json;") { return http.Response.status(415) }
             let body = std.text.from_utf8_slice(req.body_bytes()) ?? return http.Response.status(400)
-            try {
-                let json = admin_action(path, action, body)?
-                http.Response.ok(move json).with_content_type("application/json")
-            } catch {
-                Invalid { reason } => http.Response.text(400, move reason)
+            if agent {
+                let version = mcp.Version.parse(req.header("MCP-Protocol-Version") ?? "2025-11-25") ?? return http.Response.status(400)
+                return handle_mcp(path, body, version)
             }
+            let action = req.param(0) ?? ""
+            pending.with_mutex(|mut flow| {
+                try {
+                    let json = match action {
+                        "connect" | "finish" | "disconnect" => connection_action(path, action, body, mut flow)?,
+                        _ => admin_action(path, action, body)?,
+                    }
+                    http.Response.ok(move json).with_content_type("application/json")
+                } catch {
+                    Invalid { reason } => http.Response.text(400, move reason)
+                }
+            })
         } else if req.route_id() == 4 || req.route_id() == 5 {
             let font = if req.route_id() == 4 { "geist-latin" } else { "geist-latin-ext" }
             let bytes = std.sys.Fs.read(std.path.join(assets, "fonts/$font.woff2")) ?? return http.Response.status(404)
             http.Response.bytes(200, move bytes).with_content_type("font/woff2")
         } else {
             let (file, mime) = match req.route_id() {
-                0 => ("index.html", "text/html"),
+                0 | 6 => ("index.html", "text/html"),
                 1 => ("style.css", "text/css"),
                 _ => ("app.js", "text/javascript")
             }
@@ -54,7 +119,7 @@ priv layer Admin(move path: str, move assets: str, move key: str): http.App
 }
 
 pub fn start_admin() -> u8
-    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Random } {
+    needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Clock, std.sys.Stdio, std.sys.Poll, std.sys.Net, std.sys.Random, http.Client } {
     try {
         let home = std.path.parent(std.sys.Process.self_path()?) ?? "."
         let path = std.sys.Env.var("LIFELAKE_CONFIG") ?? std.path.join(home, "lifelake.json")
@@ -63,29 +128,41 @@ pub fn start_admin() -> u8
             std.sys.Stdio.eprintln("Keep the admin directory beside lifelake-admin")
             return 1
         }
-        let key = std.enc.hex_str(std.sys.Random.bytes(32)?)
-        let listener = http.listen_on(http.LOOPBACK, PORT)?
+        let server = server_settings()?
+        let _ = logins(path)?
+        let listener = http.listen_on(server.listen, PORT)?
         defer { std.sys.Net.close(move listener) ?? () }
-        // Fragments stay in the browser. The UI clears the fragment before its first request.
-        std.sys.Stdio.eprintln("Open the private LifeLake link  http://127.0.0.1:$PORT/#$key")
-        provide { Admin(move path, move assets, move key) } {
+        if (std.sys.Env.var("LIFELAKE_ADMIN_TOKEN") ?? "").is_empty() {
+            std.sys.Stdio.eprintln("Open the private LifeLake link  ${server.origin}/#${server.admin}")
+        } else {
+            std.sys.Stdio.eprintln("LifeLake listening at ${server.origin}")
+        }
+        provide { Admin(move path, move assets, move server) } {
             http.serve_on(listener, http.ServeOptions {}, |_ms: u64| -> http.TickAction { .Continue })?
         }
         0
     } catch {
+        Invalid { reason } => { std.sys.Stdio.eprintln(reason); 1 }
         e => { std.sys.Stdio.eprintln("Cannot start LifeLake admin. Check the files and port $PORT."); 1 }
     }
 }
 
-test "admin requires the local browser origin and session key" {
+test "admin and agent access are separate and only the configured browser origin is allowed" {
     let origin = "http://127.0.0.1:$PORT"
-    assert authorized(origin, "sample", "sample")
-    assert !authorized(origin, "", "sample")
-    assert !authorized("https://example.org", "sample", "sample")
+    let settings = Server { origin: origin.clone(), authority: "127.0.0.1:$PORT", admin: "admin", agent: "agent", listen: http.LOOPBACK }
+    assert authorized(origin, "admin", settings, false)
+    assert !authorized(origin, "agent", settings, false)
+    assert !authorized("", "admin", settings, false)
+    assert !authorized("https://example.org", "admin", settings, false)
+    assert authorized("", "agent", settings, true)
+    assert !authorized(origin, "admin", settings, true)
+    assert !authorized("https://example.org", "agent", settings, true)
+    settings.agent = ""
+    assert !authorized("", "", settings, true)
 }
 
 namespace lifelake.admin
 
 pub fn main() -> u8 {
-    provide { std.sys.Host } { lifelake.start_admin() }
+    provide { std.sys.Host, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } { lifelake.start_admin() }
 }

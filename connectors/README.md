@@ -1,6 +1,6 @@
 # Connectors
 
-A connector is a program that answers a tool call. A source is a name you give that program in `lifelake.json`. If you name the Hevy source `gym`, the agent sees `gym.list_workouts`.
+A connector is a program that answers a tool call. A source is a named connection you add in the admin or define in `lifelake.json`. If you name the Hevy source `gym`, the agent sees `gym.list_workouts`.
 
 Build just the connector you need, or run this from the repository root to build all bundled connectors.
 
@@ -10,7 +10,7 @@ for dir in connectors/*/; do
 done
 ```
 
-In [the admin](../README.md#try-it-without-an-account), choose **Add source**, select the connector and save. Start a new MCP session to see the tools.
+In [the admin](../README.md#run-locally-with-stdio), choose **Add source**, select the connector and save. Start a new MCP session to see the tools.
 
 ## What to call
 
@@ -38,9 +38,11 @@ For response fields and units, see the provider references for [Bluesky](https:/
 
 ## Connect X
 
+For Docker, follow [Connect accounts](../README.md#connect-accounts). For a manually supplied token in native mode, follow these steps.
+
 1. Build with `(cd connectors/x && blood build -o x)` from the repository root.
 2. Obtain an [OAuth 2.0 user access token](https://docs.x.com/fundamentals/authentication/oauth-2-0/authorization-code) with `tweet.read` and `users.read`. Add [`bookmark.read`](https://docs.x.com/x-api/posts/bookmarks/quickstart/bookmarks-lookup) only if you want bookmarks. An app-only bearer token cannot identify your account.
-3. Set `X_ACCESS_TOKEN` in the environment of the admin and MCP client. Start both with a current token. LifeLake does not refresh it.
+3. Set `X_ACCESS_TOKEN` in the environment of the admin and MCP client. Start both with a current token. This manual mode leaves renewal to you.
 4. Choose **Add source → X**, save and restart your MCP session. Call [`x.get_me`](https://docs.x.com/x-api/users/lookup/quickstart/authenticated-lookup) once and use its `data.id` in place of `"42"` above.
 
 [X bills by resource](https://docs.x.com/x-api/getting-started/pricing). Each tool makes one request. Feed calls default to 10 posts and skip author profiles unless you set `include_authors` to `true`. For another page, pass the previous response's `meta.next_token` as `pagination_token`.
@@ -65,9 +67,25 @@ To appear in **Add source**, put a [connector.json](hevy/connector.json) in a fo
 { "label": "Books", "env": ["BOOKS_TOKEN"] }
 ```
 
-The admin would suggest `./connectors/books/books`. Save only variable names here. Supply their values in the environment of the process making calls.
+The native admin would suggest `./connectors/books/books`. Save only variable names here. Supply their values in the environment of the process making calls.
 
-You can also choose **Custom executable** and point to a program written in any language. It only needs a matching `<executable>.tools.json` file. Follow the [Hevy manifest](hevy/hevy.tools.json) and use letters, digits, underscores or hyphens in tool and source names.
+### Add sign-in to a connector
+
+The server reads `auth` from the installed `connector.json`. Set `kind` to `none` for public sources, `api_key` for a stored key, `key_exchange` for a key that mints a bearer token, or `oauth2` for browser authorization. For example, the following manifest lets the admin collect a key for Books.
+
+```json
+{
+  "label": "Books",
+  "env": ["BOOKS_TOKEN"],
+  "auth": { "kind": "api_key", "key_env": "BOOKS_TOKEN" }
+}
+```
+
+For OAuth see [X](x/connector.json) for a public client with PKCE, [YNAB](ynab/connector.json) for a confidential client, and [Withings](withings/connector.json) for a nested token response. Use HTTPS endpoints, a space- or comma-separated scope string as required by the provider, and environment variable **names** for client credentials. `token_env` names the variable that receives the current access token. The gateway handles the callback and renewal. The connector never needs the refresh token. [Garmin](garmin/connector.json) shows a key exchange.
+
+### Executable contract
+
+In the native admin you can also choose **Custom executable** and point to a program written in any language. It only needs a matching `<executable>.tools.json` file. Follow the [Hevy manifest](hevy/hevy.tools.json) and use letters, digits, underscores or hyphens in tool and source names.
 
 1. LifeLake starts the program once per call, with no command-line arguments. It passes `LIFELAKE_TOOL` (the name after the dot), `LIFELAKE_ARGUMENTS` (a JSON object) and the variables listed for that source.
 2. Validate the arguments before making a read-only request. Write one UTF-8 JSON value to stdout and exit zero. LifeLake discards stderr.

@@ -1,1 +1,1 @@
-{"label":"Withings","env":["WITHINGS_ACCESS_TOKEN"]}
+{"label":"Withings","env":["WITHINGS_ACCESS_TOKEN"],"auth":{"kind":"oauth2","authorize_url":"https://account.withings.com/oauth2_user/authorize2","token_url":"https://wbsapi.withings.net/v2/oauth2","client_id_env":"WITHINGS_CLIENT_ID","client_secret_env":"WITHINGS_CLIENT_SECRET","scope":"user.metrics","action":"requesttoken","response_path":"body","success_field":"status","token_env":"WITHINGS_ACCESS_TOKEN"}}

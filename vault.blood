@@ -1,0 +1,144 @@
+namespace lifelake
+
+// The vault is deliberately a small binary envelope. Its key is supplied by the
+// deployment, while the file contains only encrypted connector credentials.
+priv const VAULT_MAGIC: str = "lifelake.vault.v1"
+priv const VAULT_MAX_BYTES: u64 = 8 * 1024 * 1024
+priv const VAULT_NONCE_BYTES: u64 = 12
+priv const VAULT_TAG_BYTES: u64 = 16
+
+priv fn vault_key() -> Vec<u8> needs { std.sys.Env } fails { Invalid } {
+    let text = std.sys.Env.var("LIFELAKE_MASTER_KEY") ?? fail Invalid { reason: "LIFELAKE_MASTER_KEY is required for encrypted credentials." }
+    if text.len() != 64 {
+        fail Invalid { reason: "LIFELAKE_MASTER_KEY must be 64 hexadecimal characters." }
+    }
+    let key = try { std.enc.hex_decode_vec(text)? } catch {
+        e => fail Invalid { reason: "LIFELAKE_MASTER_KEY must be 64 hexadecimal characters." },
+    }
+    if key.len() != 32 {
+        fail Invalid { reason: "LIFELAKE_MASTER_KEY must be 64 hexadecimal characters." }
+    }
+    key
+}
+
+priv fn vault_array32(bytes: [u8]) -> [u8; 32] requires bytes.len == 32 {
+    let out: [u8; 32] = [0; 32]
+    for i in 0..32 { out[i] = bytes[i] }
+    out
+}
+
+priv fn vault_array12(bytes: [u8]) -> [u8; 12] requires bytes.len == 12 {
+    let out: [u8; 12] = [0; 12]
+    for i in 0..12 { out[i] = bytes[i] }
+    out
+}
+
+pub fn vault_enabled() -> bool needs { std.sys.Env } {
+    let .Some(text) = std.sys.Env.var("LIFELAKE_MASTER_KEY") else { return false }
+    if text.len() != 64 { return false }
+    (std.enc.hex_decode_vec(text) ?? []).len() == 32
+}
+
+pub fn vault_read(path: str) -> str
+    needs { std.sys.Fs, std.sys.Env }
+    fails { Invalid } {
+    let vault = "$path.vault"
+    let present = try { std.sys.Fs.exists(vault)? } catch {
+        e => fail Invalid { reason: "Cannot inspect the credential vault." },
+    }
+    if !present { return "{}" }
+    let raw = try { std.sys.Fs.read_regular_bounded(vault, VAULT_MAX_BYTES)? } catch {
+        e => fail Invalid { reason: "Cannot read the credential vault." },
+    }
+    let bytes = raw.view_of()
+    let header = VAULT_MAGIC
+    let header_bytes: [u8] = header
+    let minimum = header.len + VAULT_NONCE_BYTES + VAULT_TAG_BYTES
+    if bytes.len < minimum || bytes[0..header.len] != header_bytes {
+        fail Invalid { reason: "Credential vault has an unsupported format." }
+    }
+    let nonce = vault_array12(bytes[header.len..header.len + VAULT_NONCE_BYTES])
+    let sealed = bytes[header.len + VAULT_NONCE_BYTES..bytes.len]
+    let key = try { vault_key()? } catch {
+        e => fail Invalid { reason: "Cannot decrypt the credential vault." },
+    }
+    let key_array = vault_array32(key.view_of())
+    defer std.Vec.zeroize(mut key)
+    defer std.mem.volatile_zero(mut key_array)
+    let plain = std.bytes.Bytes.new()
+    try { std.crypto.chacha20_poly1305_open(key_array, nonce, header, sealed, mut plain)? } catch {
+        e => fail Invalid { reason: "Cannot decrypt the credential vault." },
+    }
+    try { plain.into_str()? } catch {
+        e => fail Invalid { reason: "Credential vault is not valid UTF-8." },
+    }
+}
+
+pub fn vault_write(path: str, plain: str)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random }
+    fails { Invalid } {
+    if plain.len() + VAULT_MAGIC.len() + VAULT_NONCE_BYTES + VAULT_TAG_BYTES > VAULT_MAX_BYTES {
+        fail Invalid { reason: "The credential vault is full." }
+    }
+    let key = try { vault_key()? } catch {
+        e => fail Invalid { reason: "Cannot encrypt credentials without LIFELAKE_MASTER_KEY." },
+    }
+    let key_array = vault_array32(key.view_of())
+    defer std.Vec.zeroize(mut key)
+    defer std.mem.volatile_zero(mut key_array)
+    let random = try { std.sys.Random.bytes(VAULT_NONCE_BYTES)? } catch {
+        e => fail Invalid { reason: "Cannot generate a credential-vault nonce." },
+    }
+    if random.len() != VAULT_NONCE_BYTES { fail Invalid { reason: "Cannot generate a credential-vault nonce." } }
+    defer std.Vec.zeroize(mut random)
+    let nonce = vault_array12(random.view_of())
+    let sealed = std.bytes.Bytes.new()
+    try { std.crypto.chacha20_poly1305_seal(key_array, nonce, VAULT_MAGIC, plain, mut sealed)? } catch {
+        e => fail Invalid { reason: "Cannot encrypt credentials." },
+    }
+    let encoded = std.Vec.new<u8>()
+    encoded.push_str(VAULT_MAGIC)
+    encoded.push_bytes(nonce)
+    encoded.push_bytes(sealed.view_of())
+    try { std.sys.Fs.write("$path.vault", encoded)? } catch {
+        e => fail Invalid { reason: "Cannot write the credential vault." },
+    }
+}
+
+test "the vault is absent until a master key is configured" {
+    provide { std.sys.MemFs, std.sys.Env.Test } {
+        std.sys.Env.Test.unset("LIFELAKE_MASTER_KEY")
+        assert !vault_enabled()
+        assert vault_read("/lifelake.json")? == "{}"
+        assert !std.sys.Fs.exists("/lifelake.json.vault")?
+    }
+}
+
+test "credentials round-trip through an authenticated encrypted envelope" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("LIFELAKE_MASTER_KEY", "0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef")
+        let value = "{\"x\":\"token\",\"unicode\":\"café\"}"
+        vault_write("/lifelake.json", value)?
+        let stored = std.sys.Fs.read("/lifelake.json.vault")?
+        assert stored.len() > value.len()
+        assert !std.bytes.is_valid_utf8(stored)
+        assert vault_read("/lifelake.json")? == value
+    }
+}
+
+test "the vault rejects wrong keys, tampering and malformed keys" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Random.Fixed } {
+        std.sys.Env.Test.set("LIFELAKE_MASTER_KEY", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        vault_write("/lifelake.json", "{\"secret\":true}")?
+        std.sys.Env.Test.set("LIFELAKE_MASTER_KEY", "bbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbbb")
+        assert try { let _ = vault_read("/lifelake.json")?; false } catch { Invalid { .. } => true }
+        std.sys.Env.Test.set("LIFELAKE_MASTER_KEY", "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa")
+        let bytes = std.sys.Fs.read("/lifelake.json.vault")?
+        bytes[bytes.len() - 1] = bytes[bytes.len() - 1] ^ 1u8
+        std.sys.Fs.write_atomic("/lifelake.json.vault", bytes.view_of())?
+        assert try { let _ = vault_read("/lifelake.json")?; false } catch { Invalid { .. } => true }
+        std.sys.Env.Test.set("LIFELAKE_MASTER_KEY", "invalid")
+        assert !vault_enabled()
+        assert try { vault_write("/lifelake.json", "{}")?; false } catch { Invalid { .. } => true }
+    }
+}

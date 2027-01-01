@@ -1,0 +1,14 @@
+# Only source, manifests and browser assets belong in the build context.
+**
+!*.blood
+!package.lock
+!admin/*.blood
+!admin/app.js
+!admin/index.html
+!admin/style.css
+!admin/fonts/*.woff2
+!admin/fonts/OFL.txt
+!connectors/*/*.blood
+!connectors/*/package.lock
+!connectors/*/connector.json
+!connectors/*/*.tools.json

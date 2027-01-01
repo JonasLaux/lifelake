@@ -1,1 +1,1 @@
-{"label":"YNAB","env":["YNAB_ACCESS_TOKEN"]}
+{"label":"YNAB","env":["YNAB_ACCESS_TOKEN"],"auth":{"kind":"oauth2","authorize_url":"https://app.ynab.com/oauth/authorize","token_url":"https://app.ynab.com/oauth/token","client_id_env":"YNAB_CLIENT_ID","client_secret_env":"YNAB_CLIENT_SECRET","scope":"read-only","token_env":"YNAB_ACCESS_TOKEN","pkce":true}}

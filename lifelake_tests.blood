@@ -26,7 +26,7 @@ test "MCP discovers namespaced tools and forwards live arguments only on demand"
 echo "$LIFELAKE_ARGUMENTS"
 "#)?
         let _ = std.sys.Process.run(std.sys.argv_command(["/bin/chmod", "700", program.clone()]))?
-        provide { std.sys.Env.Test, std.sys.Stdio.Capture } {
+        provide { std.sys.Env.Test, std.sys.Stdio.Capture, http.Client.Stub(http.ClientStubConfig.empty()) } {
             std.sys.Env.Test.set("ALLOW", "ok")
             std.sys.Env.Test.set("OTHER", "must not pass")
             let gateway = discover(path, read_config(path)?)
@@ -45,6 +45,12 @@ echo "$LIFELAKE_ARGUMENTS"
             assert replies.len() == 4
             assert replies[1].contains("one.read") && replies[1].contains("two.read")
             assert replies[2].contains("first") && replies[3].contains("next")
+            assert handle_mcp(path, bootstrap(.V2025_11_25)).status == 200
+            assert handle_mcp(path, INITIALIZED).status == 202
+            let catalog = handle_mcp(path, r#"{"jsonrpc":"2.0","id":2,"method":"tools/list","params":{}}"#)
+            assert catalog.body is .Text(text) && text.contains("one.read")
+            let call = handle_mcp(path, r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"one.read","arguments":{"q":"fresh"}}}"#)
+            assert call.body is .Text(result) && result.contains("fresh")
             std.sys.write_text(program, "#!/bin/sh\necho private-diagnostic >&2\nexit 1\n")?
             assert try {
                 let _ = invoke(path, gateway, "one.read", r#"{"q":"next"}"#)?

@@ -9,6 +9,8 @@
 /lifelake
 /lifelake.json
 /.lifelake.json.lock
+*.vault
+*.vault.lock
 .lifelake/
 .env
 /examples/hevy/hevy
@@ -20,6 +22,7 @@
 /connectors/ynab/ynab
 /lifelake-admin
 .env.*
+!.env.example
 /export-notes
 /clock
 /clock.tools.json

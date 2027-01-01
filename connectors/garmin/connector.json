@@ -1,1 +1,1 @@
-{"label":"Garmin","env":["GARMIN_ACCESS_TOKEN"]}
+{"label":"Garmin","env":["GARMIN_ACCESS_TOKEN"],"auth":{"kind":"key_exchange","token_url":"https://personal.connectapi.garmin.com/personalapitoken-service/personal-api/personal-api-key/token","token_env":"GARMIN_ACCESS_TOKEN","token_header":"ApiKey"}}

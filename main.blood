@@ -5,6 +5,8 @@ namespace lifelake
 priv struct Source {
     command: str
     env: Vec<str> = []
+    @std.Json(omit_empty: true)
+    connector: str = ""
 }
 
 @derive(std.Json, Eq)
@@ -35,12 +37,15 @@ priv fn validate_config(config: Config) fails { Invalid } {
             fail Invalid { reason: "Use letters, numbers, underscores or hyphens for source names." }
         }
         let .Some(source) = config.sources.get_view(name) else { continue }
+        if !source.connector.is_empty() {
+            fail Invalid { reason: "Managed connections can only be created with Connect." }
+        }
         if source.command.trim().is_empty() {
             fail Invalid { reason: "Every source needs an executable path." }
         }
         for variable in source.env {
-            if !valid_name(variable, true) || variable == "LIFELAKE_TOOL" || variable == "LIFELAKE_ARGUMENTS" {
-                fail Invalid { reason: "Use variable names only. LIFELAKE_TOOL and LIFELAKE_ARGUMENTS are reserved." }
+            if !valid_variable(variable) {
+                fail Invalid { reason: "Use variable names only. LifeLake's own variables are reserved." }
             }
         }
     }
@@ -55,16 +60,25 @@ priv fn read_config(path: str) -> Config
     config
 }
 
-pub fn main() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio } {
+priv fn valid_variable(name: str) -> bool {
+    valid_name(name, true) && !name.starts_with("LIFELAKE_")
+}
+
+pub fn main() -> u8 {
+    provide { std.sys.Host, tls.awslc.Sys, tls.awslc.Live, http.DnsLookup, http.ClientFetch(http.ClientFetchConfig.default()) } {
+        start_stdio()
+    }
+}
+
+priv fn start_stdio() -> u8 needs { std.sys.Process, std.sys.Fs, std.sys.Env, std.sys.Stdio, std.sys.Clock, std.sys.Random, http.Client } {
     try {
         let path = std.sys.Env.var("LIFELAKE_CONFIG") ??
             std.path.join(std.path.parent(std.sys.Process.self_path()?) ?? ".", "lifelake.json")
-        let config = read_config(path)?
+        let config = runtime_config(path)?
         serve(path, discover(path, move config))?
         0
     } catch {
         std.sys.IoError { .. } => { std.sys.Stdio.eprintln("Cannot open LifeLake configuration"); 1 }
-        std.Malformed { .. } | std.json.Bad { .. } => { std.sys.Stdio.eprintln("Invalid LifeLake configuration"); 1 }
         Invalid { reason } => { std.sys.Stdio.eprintln(reason); 1 }
         e => { std.sys.Stdio.eprintln("MCP server failed"); 1 }
     }

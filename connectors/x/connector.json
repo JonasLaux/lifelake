@@ -1,1 +1,1 @@
-{"label":"X","env":["X_ACCESS_TOKEN"]}
+{"label":"X","env":["X_ACCESS_TOKEN"],"auth":{"kind":"oauth2","authorize_url":"https://x.com/i/oauth2/authorize","token_url":"https://api.x.com/2/oauth2/token","client_id_env":"X_CLIENT_ID","scope":"tweet.read users.read bookmark.read offline.access","token_env":"X_ACCESS_TOKEN","pkce":true}}

@@ -1,35 +1,39 @@
 namespace lifelake
 
-priv fn serve(path: str, gateway: Gateway)
-    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env }
-    fails { mcp.Error, mcp.stdio.Error } {
+priv fn catalog(gateway: Gateway) -> mcp.Catalog fails { mcp.Error } {
     let tools = Vec.new<mcp.Tool>()
     for source in gateway.connections.keys_view() {
         let .Some(info) = gateway.connections.get_view(source) else { continue }
-        if !info.problem.is_empty() {
-            let reason = info.problem
-            std.sys.Stdio.eprintln("$source: $reason")
-            continue
-        }
+        if !info.problem.is_empty() { continue }
         for op in info.tools {
             let name = op.name
             tools.push(mcp.Tool.new("$source.$name", op.description.clone(), mcp.Schema.parse(op.input_schema.encode())?)
                 .with_annotations(mcp.Tool.Annotations { read_only_hint: .Some(true), open_world_hint: .Some(true) }))
         }
     }
-    let catalog = mcp.Catalog.new(tools: move tools)?
-    let session = mcp.Session.new(mcp.Session.Config.new("lifelake", "0.2.0"), move catalog)?
+    mcp.Catalog.new(tools: move tools)?
+}
+
+priv fn serve(path: str, gateway: Gateway)
+    needs { std.sys.Stdio, std.sys.Fs, std.sys.Process, std.sys.Env, std.sys.Clock, std.sys.Random, http.Client }
+    fails { mcp.Error, mcp.stdio.Error } {
+    for source in gateway.connections.keys_view() {
+        let .Some(info) = gateway.connections.get_view(source) else { continue }
+        if !info.problem.is_empty() {
+            std.sys.Stdio.eprintln("$source: ${info.problem}")
+        }
+    }
+    let session = mcp.Session.new(mcp.Session.Config.new("lifelake", "0.2.0"), catalog(gateway)?)?
     let runner = mcp.stdio.Runner.new()
     while runner.next(mut session)? is .Some(event) {
         if move event is .CallTool(call) {
             let result = try {
-                if read_config(path)? != gateway.config {
+                if runtime_config(path)? != gateway.config {
                     fail Invalid { reason: "Sources changed. Restart the MCP session." }
                 }
                 mcp.Tool.Result.text(invoke(path, gateway, call.name, call.arguments_raw)?)
             } catch {
                 Invalid { reason } => mcp.Tool.Result.error(move reason),
-                std.sys.IoError { .. } | std.json.Bad { .. } | std.Malformed { .. } => mcp.Tool.Result.error("Cannot read the current configuration."),
             }
             let _ = session.reply_tool(call.id, move result)
         }

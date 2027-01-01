@@ -1,0 +1,251 @@
+namespace lifelake
+
+// A saved login and its source are one atomic change. Only the source is visible to the admin.
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Login {
+    connector: str
+    key: str = ""
+    access: str = ""
+    refresh: str = ""
+    expires: u64 = 0
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Connect {
+    name: str
+    connector: str
+    secret: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Finish {
+    connector: str
+    code: str = ""
+    state: str
+    error: str = ""
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Disconnect { name: str }
+
+@derive(std.Json)
+priv struct Connected { name: str, url: str = "" }
+
+// Only one authorization is in progress on this single-owner server. Never persist its verifier.
+priv struct Pending {
+    name: str = ""
+    connector: str = ""
+    state: str = ""
+    verifier: str = ""
+    expires: u64 = 0
+}
+
+priv fn now_seconds() -> u64 needs { std.sys.Clock } {
+    (std.sys.Clock.wall().ns / 1_000_000_000).to_u64()
+}
+
+priv fn valid_metadata(auth: Auth) -> bool {
+    if auth.kind == "none" { return auth == Auth {} }
+    if auth.kind == "api_key" { return valid_variable(auth.key_env) }
+    if !valid_variable(auth.token_env) || !auth.token_url.starts_with("https://") { return false }
+    if auth.kind == "key_exchange" { return auth.key_env.is_empty() && !auth.token_header.trim().is_empty() }
+    auth.kind == "oauth2" && auth.authorize_url.starts_with("https://")
+        && valid_variable(auth.client_id_env)
+        && (auth.client_secret_env.is_empty() || valid_variable(auth.client_secret_env))
+        && (auth.key_env.is_empty() || (valid_variable(auth.key_env) && auth.key_env != auth.token_env))
+}
+
+priv fn available(path: str) -> Map<str, Preset>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+    let binary = std.sys.Process.self_path() ?? fail Invalid { reason: "Cannot locate the connector directory." }
+    let options = presets(std.path.parent(binary) ?? ".", path)
+    if vault_enabled() {
+        for id in options.keys() {
+            let .Some(option) = options.get_view(id) else { continue }
+            if option.auth.kind == "none" && !option.env.is_empty() { let _ = options.remove(id) ?? continue }
+        }
+    }
+    let values = options.values_view_mut()
+    for option in mut values {
+        let auth = option.auth.clone()
+        option.setup = ""
+        if auth.kind == "oauth2" {
+            for variable in [auth.client_id_env, auth.client_secret_env] {
+                if !variable.is_empty() && (std.sys.Env.var(variable) ?? "").trim().is_empty() {
+                    option.setup.push("Set $variable on the server. ")
+                }
+            }
+        }
+    }
+    options
+}
+
+priv fn logins(path: str) -> Map<str, Login> needs { std.sys.Fs, std.sys.Env } fails { Invalid } {
+    std.json.decode<Map<str, Login>>(vault_read(path)?) ?? fail Invalid { reason: "Cannot read saved connections." }
+}
+
+priv fn credential_env(auth: Auth, login: Login) -> str {
+    if auth.kind != "key_exchange" && !auth.key_env.is_empty() && !login.key.is_empty() { return auth.key_env.clone() }
+    auth.token_env.clone()
+}
+
+priv fn runtime_config(path: str) -> Config
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process } fails { Invalid } {
+    let config = admin_config(path)?
+    let saved = logins(path)?
+    if saved.is_empty() { return config }
+    let options = available(path)?
+    for name in saved.keys_view() {
+        let .Some(login) = saved.get_view(name) else { continue }
+        if config.sources.contains(name) {
+            fail Invalid { reason: "Remove the duplicate source name from lifelake.json." }
+        }
+        let source = Source { command: "", connector: login.connector.clone() }
+        if options.get_view(login.connector) is .Some(option) {
+            source.command = option.command.clone()
+            let key = credential_env(option.auth, login)
+            if !key.is_empty() { source.env.push(move key) }
+        }
+        config.sources.insert(name.clone(), move source)
+    }
+    config
+}
+
+priv fn apply_tokens(mut login: Login, move tokens: Tokens)
+    needs { std.sys.Clock } fails { Invalid } {
+    if tokens.access_token.trim().is_empty() || tokens.expires_in == 0 || tokens.expires_in > 3_155_760_000 {
+        fail Invalid { reason: "Provider returned an invalid token or lifetime." }
+    }
+    login.access = tokens.access_token
+    if !tokens.refresh_token.is_empty() { login.refresh = tokens.refresh_token }
+    login.expires = now_seconds() + tokens.expires_in
+}
+
+priv fn store_login(path: str, name: str, move login: Login)
+    needs { std.sys.Fs, std.sys.Env, std.sys.Random } fails { Invalid } {
+    let lock = std.sys.Fs.lock_path(path) ?? fail Invalid { reason: "Cannot lock connections." }
+    defer { std.sys.Fs.Lock.release(move lock) }
+    let saved = logins(path)?
+    if saved.contains(name) || admin_config(path)?.sources.contains(name) {
+        fail Invalid { reason: "That source already exists." }
+    }
+    saved.insert(name.clone(), move login)
+    vault_write(path, std.json.encode(saved))?
+}
+
+priv fn random_hex() -> str needs { std.sys.Random } fails { Invalid } {
+    std.enc.hex_str(std.sys.Random.bytes(32) ?? fail Invalid { reason: "Could not start sign-in." })
+}
+
+priv fn service_origin() -> str needs { std.sys.Env } {
+    std.sys.Env.var("LIFELAKE_ORIGIN") ?? "http://127.0.0.1:$PORT"
+}
+
+priv fn callback(id: str) -> str needs { std.sys.Env } {
+    "${service_origin()}/oauth/callback/$id"
+}
+
+priv fn connect_source(path: str, input: Connect, mut pending: Pending) -> Connected
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } fails { Invalid } {
+    if !valid_name(input.name, false) || input.name.len() > 96 {
+        fail Invalid { reason: "Use 1–96 letters, digits, underscores or hyphens in the source name." }
+    }
+    if runtime_config(path)?.sources.contains(input.name) { fail Invalid { reason: "That source already exists." } }
+    let option = available(path)?.get(input.connector) ?? fail Invalid { reason: "Choose an installed connector." }
+    let auth = option.auth
+    let login = Login { connector: input.connector.clone() }
+    let result = Connected { name: input.name.clone() }
+    if auth.kind == "oauth2" && input.secret.is_empty() {
+        if !option.setup.is_empty() { fail Invalid { reason: option.setup } }
+        let next = Pending { name: input.name.clone(), connector: input.connector.clone(),
+            state: random_hex()?, verifier: random_hex()?, expires: now_seconds() + 600 }
+        result.url = authorize_url(auth, callback(input.connector), next.state, next.verifier)?
+        pending = move next
+        return result
+    }
+    if auth.kind == "key_exchange" || !auth.key_env.is_empty() {
+        if input.secret.trim().is_empty() || input.secret.contains("\n") || input.secret.contains("\r") {
+            fail Invalid { reason: "Enter a valid API key." }
+        }
+        login.key = input.secret.trim().clone()
+        if auth.kind == "key_exchange" {
+            apply_tokens(mut login, exchange(auth, Grant { key: login.key.clone() })?)?
+        }
+    } else if auth.kind != "none" || !input.secret.is_empty() {
+        fail Invalid { reason: "Unexpected sign-in method." }
+    }
+    store_login(path, input.name, move login)?
+    result
+}
+
+priv fn finish_source(path: str, input: Finish, mut pending: Pending) -> Connected
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } fails { Invalid } {
+    if pending.state.is_empty() || !std.crypto.ct_eq(input.state, pending.state) ||
+        pending.connector != input.connector || pending.expires <= now_seconds() {
+        fail Invalid { reason: "Sign-in expired or did not match. Start again." }
+    }
+    let name = pending.name.clone()
+    let verifier = pending.verifier.clone()
+    pending = Pending {}
+    if !input.error.is_empty() || input.code.is_empty() { fail Invalid { reason: "Sign-in was not completed." } }
+    let option = available(path)?.get(input.connector) ?? fail Invalid { reason: "Connector is no longer installed." }
+    let tokens = exchange(option.auth, Grant { redirect: callback(input.connector), code: input.code.clone(), verifier })?
+    let login = Login { connector: input.connector.clone() }
+    apply_tokens(mut login, move tokens)?
+    store_login(path, name, move login)?
+    Connected { name }
+}
+
+priv fn connection_action(path: str, action: str, body: str, mut pending: Pending) -> str
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } fails { Invalid } {
+    if !vault_enabled() { fail Invalid { reason: "Set LIFELAKE_MASTER_KEY before connecting accounts." } }
+    if action == "connect" {
+        let input = std.json.decode<Connect>(body) ?? fail Invalid { reason: "Invalid connection request." }
+        return std.json.encode(connect_source(path, input, mut pending)?)
+    }
+    if action == "finish" {
+        let input = std.json.decode<Finish>(body) ?? fail Invalid { reason: "Invalid sign-in response." }
+        return std.json.encode(finish_source(path, input, mut pending)?)
+    }
+    let input = std.json.decode<Disconnect>(body) ?? fail Invalid { reason: "Expected a source name." }
+    let lock = std.sys.Fs.lock_path(path) ?? fail Invalid { reason: "Cannot lock connections." }
+    defer { std.sys.Fs.Lock.release(move lock) }
+    let saved = logins(path)?
+    let _ = saved.remove(input.name) ?? fail Invalid { reason: "No saved connection with that name." }
+    vault_write(path, std.json.encode(saved))?
+    "{}"
+}
+
+// The lock covers the exchange as well as the write. A refresh token may be single-use.
+priv fn managed_variable(path: str, name: str, source: Source) -> Option<str>
+    needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } fails { Invalid } {
+    let lock = std.sys.Fs.lock_path(path) ?? fail Invalid { reason: "Cannot lock connections." }
+    defer { std.sys.Fs.Lock.release(move lock) }
+    let saved = logins(path)?
+    let login = saved.remove(name) ?? fail Invalid { reason: "Source disconnected." }
+    let option = available(path)?.get(login.connector) ?? fail Invalid { reason: "Connector unavailable." }
+    if source.connector != login.connector || option.command != source.command {
+        fail Invalid { reason: "Source changed. Reload and retry." }
+    }
+    let auth = option.auth
+    if auth.kind == "none" { return .None }
+    let variable = credential_env(auth, login)
+    if variable.is_empty() || source.env.len() != 1 || source.env[0] != variable {
+        fail Invalid { reason: "Connector authentication changed. Reconnect this source." }
+    }
+    if variable == auth.key_env { return .Some("$variable=${login.key}") }
+    if login.expires > now_seconds() + 30 { return .Some("$variable=${login.access}") }
+    if auth.kind == "oauth2" && login.refresh.is_empty() {
+        fail Invalid { reason: "Sign-in expired. Disconnect and reconnect this source." }
+    }
+    let tokens = exchange(auth, Grant { refresh: login.refresh.clone(), key: login.key.clone() })?
+    apply_tokens(mut login, move tokens)?
+    let result = "$variable=${login.access}"
+    saved.insert(name.clone(), move login)
+    vault_write(path, std.json.encode(saved))?
+    .Some(result)
+}

@@ -27,14 +27,18 @@ priv fn valid_id(id: str) -> bool {
     true
 }
 
-priv fn request(url: str, key: str) -> std.json.Value
+priv fn request(url: str, key: str, oauth: bool) -> std.json.Value
     needs { http.Client }
     fails { http.ClientError, http.InvalidHeader } {
-    let response = http.ClientRequest.get(url).with_header("api-key", key)?
+    let response = if oauth {
+        http.ClientRequest.get(url).with_bearer(key)?
+    } else {
+        http.ClientRequest.get(url).with_header("api-key", key)?
+    }
     http.Client.execute(response)?.filter_status_ok()?.json<std.json.Value>()?
 }
 
-priv fn list_workouts(args: str, key: str) -> std.json.Value
+priv fn list_workouts(args: str, key: str, oauth: bool) -> std.json.Value
     needs { http.Client }
     fails { Invalid, http.ClientError, http.InvalidHeader } {
     let input = try { std.json.decode<ListArgs>(args)? } catch {
@@ -43,10 +47,10 @@ priv fn list_workouts(args: str, key: str) -> std.json.Value
     if input.page < 1 || input.page_size < 1 || input.page_size > 10 {
         fail Invalid { reason: "page must be positive and pageSize must be between 1 and 10" }
     }
-    request("https://api.hevyapp.com/v1/workouts?page=${input.page}&pageSize=${input.page_size}", key)?
+    request("https://api.hevyapp.com/v1/workouts?page=${input.page}&pageSize=${input.page_size}", key, oauth)?
 }
 
-priv fn get_workout(args: str, key: str) -> std.json.Value
+priv fn get_workout(args: str, key: str, oauth: bool) -> std.json.Value
     needs { http.Client }
     fails { Invalid, http.ClientError, http.InvalidHeader } {
     let input = try { std.json.decode<GetArgs>(args)? } catch {
@@ -55,14 +59,14 @@ priv fn get_workout(args: str, key: str) -> std.json.Value
     if !valid_id(input.id) {
         fail Invalid { reason: "id contains unsupported characters" }
     }
-    request("https://api.hevyapp.com/v1/workouts/${input.id}", key)?
+    request("https://api.hevyapp.com/v1/workouts/${input.id}", key, oauth)?
 }
 
-priv fn run(tool: str, args: str, key: str) -> std.json.Value
+priv fn run(tool: str, args: str, key: str, oauth: bool) -> std.json.Value
     needs { http.Client }
     fails { Invalid, http.ClientError, http.InvalidHeader } {
-    if tool == "list_workouts" { return list_workouts(args, key)? }
-    if tool == "get_workout" { return get_workout(args, key)? }
+    if tool == "list_workouts" { return list_workouts(args, key, oauth)? }
+    if tool == "get_workout" { return get_workout(args, key, oauth)? }
     fail Invalid { reason: "unknown tool" }
 }
 
@@ -70,13 +74,16 @@ pub fn main() -> u8 {
     provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
         let tool = std.sys.Env.var("LIFELAKE_TOOL") ?? ""
         let args = std.sys.Env.var("LIFELAKE_ARGUMENTS") ?? "{}"
+        let token = std.sys.Env.var("HEVY_ACCESS_TOKEN") ?? ""
         let key = std.sys.Env.var("HEVY_API_KEY") ?? ""
-        if key.trim().is_empty() {
-            std.sys.Stdio.eprintln("HEVY_API_KEY is required")
+        let oauth = !token.trim().is_empty()
+        let credential = if oauth { token } else { key }
+        if credential.trim().is_empty() {
+            std.sys.Stdio.eprintln("HEVY_API_KEY or HEVY_ACCESS_TOKEN is required")
             return 1
         }
         try {
-            let result = run(tool, args, key)?
+            let result = run(tool, args, credential, oauth)?
             std.sys.Stdio.write_out(result.encode())?
             std.sys.Stdio.write_out("\n")?
             0
@@ -91,7 +98,7 @@ test "list_workouts passes paging and returns the original page" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on(.Get, .Target { target: "/v1/workouts?page=2&pageSize=5" }, 200,
             r#"{"page":2,"page_count":3,"workouts":[{"id":"a","sets":[{"reps":8}]}]}"#)
-        let page = list_workouts(r#"{"page":2,"pageSize":5}"#, "test")?
+        let page = list_workouts(r#"{"page":2,"pageSize":5}"#, "test", false)?
         assert page.encode() == r#"{"page":2,"page_count":3,"workouts":[{"id":"a","sets":[{"reps":8}]}]}"#
         let requests = http.ClientStubCtrl.requests()
         assert requests.len() == 1
@@ -99,21 +106,33 @@ test "list_workouts passes paging and returns the original page" {
     }
 }
 
+test "OAuth access tokens use Bearer authorization" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/v1/workouts?page=1&pageSize=10" }, 200,
+            r#"{"workouts":[]}"#)
+        let _ = list_workouts("{}", "oauth-token", true)?
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].headers.get("Authorization") == .Some("Bearer oauth-token")
+        assert requests[0].headers.get("api-key") == .None
+    }
+}
+
 test "get_workout uses the safe id path and returns the original workout" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
         http.ClientStubCtrl.on(.Get, .Target { target: "/v1/workouts/abc-123" }, 200,
             r#"{"id":"abc-123","title":"Morning"}"#)
-        let workout = get_workout(r#"{"id":"abc-123"}"#, "test")?
+        let workout = get_workout(r#"{"id":"abc-123"}"#, "test", false)?
         assert workout.encode() == r#"{"id":"abc-123","title":"Morning"}"#
     }
 }
 
 test "rejects unknown fields, unsafe ids and invalid pages before requesting" {
     provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
-        assert try { let _ = list_workouts(r#"{"page":1,"other":2}"#, "test")?; false } catch { Invalid { .. } => true, e => fail e }
-        assert try { let _ = get_workout(r#"{"id":"x/../y"}"#, "test")?; false } catch { Invalid { .. } => true, e => fail e }
-        assert try { let _ = list_workouts(r#"{"page":0}"#, "test")?; false } catch { Invalid { .. } => true, e => fail e }
-        assert try { let _ = list_workouts(r#"{"pageSize":11}"#, "test")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = list_workouts(r#"{"page":1,"other":2}"#, "test", false)?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = get_workout(r#"{"id":"x/../y"}"#, "test", false)?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = list_workouts(r#"{"page":0}"#, "test", false)?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = list_workouts(r#"{"pageSize":11}"#, "test", false)?; false } catch { Invalid { .. } => true, e => fail e }
         assert http.ClientStubCtrl.requests().len() == 0
     }
 }

@@ -1,0 +1,19 @@
+services:
+  lifelake:
+    build: .
+    restart: unless-stopped
+    env_file: .env
+    environment:
+      LIFELAKE_CONFIG: /data/lifelake.json
+      LIFELAKE_LISTEN: ${LIFELAKE_LISTEN:-0.0.0.0}
+      LIFELAKE_ORIGIN: ${LIFELAKE_ORIGIN:-http://127.0.0.1:7463}
+      LIFELAKE_ADMIN_TOKEN: ${LIFELAKE_ADMIN_TOKEN:?Set LIFELAKE_ADMIN_TOKEN in .env}
+      LIFELAKE_MCP_TOKEN: ${LIFELAKE_MCP_TOKEN:?Set LIFELAKE_MCP_TOKEN in .env}
+      LIFELAKE_MASTER_KEY: ${LIFELAKE_MASTER_KEY:?Set LIFELAKE_MASTER_KEY in .env}
+    ports:
+      - "127.0.0.1:${LIFELAKE_PORT:-7463}:7463"
+    volumes:
+      - lifelake-data:/data
+
+volumes:
+  lifelake-data:

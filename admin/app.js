@@ -32,7 +32,7 @@ if (location.hash) {
   sessionStorage.setItem('lifelake', location.hash.slice(1));
   history.replaceState(null, '', location.pathname);
 }
-const key = sessionStorage.getItem('lifelake');
+let key = sessionStorage.getItem('lifelake');
 window.onhashchange = () => { if (location.hash) location.reload(); };
 let state, active, mode, running, connectors;
 const names = () => Object.keys(state.config.sources);
@@ -42,6 +42,8 @@ function problem(title, description) {
   $('add').disabled = $('refresh').disabled = true;
   $('problemTitle').textContent = title;
   $('problemText').textContent = description;
+  $('tokenForm').hidden = title !== 'Enter admin token';
+  $('reload').hidden = title === 'Enter admin token';
   $('connection').replaceChildren(el('i','','dot warn'),'Disconnected');
   document.querySelectorAll('dialog[open]').forEach(node => node.close());
 }
@@ -52,7 +54,8 @@ async function request(action, body = {}, signal) {
   });
   if (res.status === 403) {
     sessionStorage.removeItem('lifelake');
-    problem('Session expired','Open the private link printed by the running admin server.');
+    key = null;
+    problem('Enter admin token','Token rejected. Check the server token or reopen your private launch link.');
     throw Error('Session expired');
   }
   if (!res.ok) throw Error(await res.text() || 'The server could not complete this action.');
@@ -62,9 +65,23 @@ function feedback(message) {
   $('feedback').textContent = message;
   $('feedback').hidden = !message;
 }
+function managedSource(name) {
+  return state?.managed && state.config.sources[name]?.connector;
+}
+function connectorFor(name) {
+  const source = state?.config.sources[name];
+  return source?.connector ? connectors?.[source.connector] : null;
+}
+function disableLocalFields(disabled) {
+  for (const id of ['connector','sourceName','executable','variables']) $(id).disabled = disabled;
+}
+function disableManagedFields(disabled) {
+  for (const id of ['managedConnector','managedName','authMode','authSecret']) $(id).disabled = disabled;
+}
 function status(name) {
   const {problem,missing} = state.connections[name];
-  return problem || missing.length ? ['warn','Needs setup'] : ['ok','Configured'];
+  if (problem || missing.length) return ['warn','Needs setup'];
+  return ['ok',managedSource(name) ? 'Connected' : 'Configured'];
 }
 function sourceList() {
   $('sources').replaceChildren();
@@ -97,16 +114,24 @@ function select(name) {
   }
   sourceList();
   const source = state.config.sources[name];
+  const managed = !!managedSource(name);
+  const connector = connectorFor(name);
   const {tools,missing,problem} = state.connections[name];
   const [cls,label] = status(name);
   $('name').textContent = name;
   $('status').className = cls;
   $('status').replaceChildren(el('i','','dot'),label);
   $('setup').hidden = cls === 'ok';
-  $('setupTitle').textContent = problem ? 'Connector unavailable' : 'Missing environment variables';
-  $('hint').textContent = problem || 'Set ' + missing.join(', ') + ' before running a tool.';
-  $('command').textContent = source.command;
-  $('env').textContent = source.env.join(', ') || 'None required';
+  $('setupTitle').textContent = managed ? (problem ? 'Connection unavailable' : 'Connect this source') : (problem ? 'Connector unavailable' : 'Missing environment variables');
+  $('hint').textContent = managed ? (problem || connector?.setup || 'Sign in to make this source available to your agents.') : (problem || 'Set ' + missing.join(', ') + ' before running a tool.');
+  $('guide').textContent = 'Setup help';
+  $('commandLabel').textContent = managed ? 'Connector' : 'Executable';
+  $('envLabel').textContent = managed ? 'Credentials' : 'Environment';
+  $('command').textContent = managed ? (connector?.label || source.connector) : source.command;
+  $('env').textContent = source.env.length ? (managed ? 'Encrypted on the server' : source.env.join(', ')) : 'None required';
+  $('edit').hidden = !!state.managed;
+  $('disconnect').hidden = !managed;
+  $('guide').hidden = managed || cls === 'ok';
   $('count').textContent = tools.length;
   $('tools').replaceChildren();
   for (const tool of tools) {
@@ -121,16 +146,18 @@ function select(name) {
   if (!tools.length) $('tools').append(el('p','Check the manifest and reload to see tools.'));
 }
 async function reload() {
-  if (!key) return problem('Open your private admin link','Start lifelake-admin and open the full link printed in your terminal.');
+  if (!key) return problem('Enter admin token','Paste the token configured for this LifeLake server.');
   $('refresh').setAttribute('aria-busy','true');
   try {
     state = await request('state');
     connectors = await request('connectors');
     $('connector').replaceChildren(new Option('Custom executable',''));
+    $('managedConnector').replaceChildren();
     for (const id of Object.keys(connectors).sort()) {
       $('connector').add(new Option(connectors[id].label,id));
+      $('managedConnector').add(new Option(connectors[id].label,id));
     }
-    $('connection').replaceChildren(el('i','','dot ok'),'Local');
+    $('connection').replaceChildren(el('i','','dot ok'),state.managed ? 'Managed' : 'Local');
     $('problem').hidden = true;
     $('workspace').hidden = false;
     $('refresh').disabled = $('add').disabled = false;
@@ -150,15 +177,79 @@ $('connector').onchange = () => {
   $('variables').value = connectors[id]?.env.join(', ') || '';
   $('formError').hidden = true;
 };
+$('managedConnector').onchange = () => renderManagedAuth();
+$('authMode').onchange = () => renderManagedAuth();
+function renderManagedAuth() {
+  const id = $('managedConnector').value;
+  const connector = connectors?.[id] || {};
+  const auth = connector.auth || {kind:'none'};
+  const kind = auth.kind || 'none';
+  const alternateKey = !!auth.key_env && kind === 'oauth2';
+  const previous = $('managedConnector').dataset.authConnector;
+  if (previous !== id) {
+    if (!previous || !$('managedName').value || $('managedName').value === previous) $('managedName').value = id;
+    $('formError').hidden = true;
+    $('authSecret').value = '';
+    $('authMode').value = alternateKey && connector.setup ? 'key' : 'oauth2';
+    $('managedConnector').dataset.authConnector = id;
+  }
+  const useKey = kind === 'api_key' || kind === 'key_exchange' || (alternateKey && $('authMode').value === 'key');
+  $('save').textContent = kind === 'oauth2' && !useKey ? 'Sign in' : 'Connect';
+  $('authModeField').hidden = !alternateKey;
+  $('authMode').disabled = !alternateKey;
+  $('authSecretField').hidden = !useKey;
+  $('authSecret').required = useKey;
+  $('authSecret').disabled = !useKey;
+  if (!useKey) $('authSecret').value = '';
+  $('authSecretLabel').textContent = auth.key_env ? 'Personal API key' : 'API key';
+  $('authDetails').replaceChildren();
+  if (kind === 'none') $('authDetails').append(el('p','No sign-in is required for this connector.'));
+  if (kind === 'oauth2' && !useKey && auth.scope) {
+    $('authDetails').append(el('p','Requested permissions'),el('code',auth.scope));
+  }
+  if (useKey && kind === 'key_exchange') $('authDetails').append(el('p','LifeLake exchanges this key for a short-lived access token on the server.'));
+  $('authSetup').textContent = useKey ? '' : connector.setup || '';
+  $('save').disabled = !!$('authSetup').textContent || !id;
+  $('authCallback').hidden = kind !== 'oauth2' || useKey;
+  if (kind === 'oauth2' && !useKey) {
+    const callback = location.origin + '/oauth/callback/' + encodeURIComponent(id);
+    $('authCallback').replaceChildren(document.createTextNode('Callback URL '),el('code',callback));
+  }
+}
+function openManagedForm() {
+  mode = 'managed';
+  $('modalTitle').textContent = 'Add source';
+  $('sourceFields').hidden = true;
+  $('managedFields').hidden = false;
+  disableLocalFields(true);
+  disableManagedFields(false);
+  $('managedConnector').selectedIndex = 0;
+  $('managedConnector').dataset.authConnector = '';
+  $('authSecret').value = '';
+  $('authSetup').replaceChildren();
+  $('formError').hidden = true;
+  $('remove').hidden = true;
+  $('save').textContent = 'Connect';
+  $('save').classList.remove('danger');
+  $('help').replaceChildren();
+  renderManagedAuth();
+  if (!$('modal').open) $('modal').showModal();
+}
 function openForm(next) {
+  if (state.managed) {
+    if (next === 'add') return openManagedForm();
+    if (next === 'edit' || next === 'remove' || (next === 'help' && managedSource(active))) return;
+  }
   mode = next;
   const source = state.config.sources[active];
   const editing = mode === 'edit' || mode === 'add';
   $('modalTitle').textContent = {edit:'Edit source',add:'Add source',help:'Set up this source',remove:'Remove source?'}[mode];
   $('sourceFields').hidden = !editing;
+  $('managedFields').hidden = true;
   $('connectorField').hidden = mode !== 'add' || !Object.keys(connectors).length;
+  disableManagedFields(true);
+  disableLocalFields(!editing);
   $('connector').value = '';
-  $('sourceName').disabled = $('executable').disabled = $('variables').disabled = !editing;
   $('sourceName').value = mode === 'add' ? '' : active;
   $('sourceName').readOnly = mode === 'edit';
   $('executable').value = mode === 'add' ? '' : source.command;
@@ -189,10 +280,51 @@ function openForm(next) {
 for (const [id,form] of Object.entries({add:'add',edit:'edit',guide:'help',remove:'remove'})) {
   $(id).onclick = () => openForm(form);
 }
+async function disconnectSource() {
+  if (!active || !window.confirm('Disconnect ' + active + '? Saved credentials on this LifeLake server will be removed. You may also need to revoke access with the provider.')) return;
+  try {
+    await request('disconnect',{name:active});
+    const previous = active;
+    await reload();
+    feedback(previous + ' disconnected.');
+  } catch (error) { feedback(error.message); }
+}
+$('disconnect').onclick = disconnectSource;
+$('modal').onclose = () => { $('authSecret').value = ''; };
 document.querySelectorAll('.close').forEach(button => button.onclick = () => button.closest('dialog').close());
 $('form').onsubmit = async e => {
   e.preventDefault();
   if (mode === 'help') return $('modal').close();
+  if (mode === 'managed') {
+    const connector = $('managedConnector').value;
+    const name = $('managedName').value.trim();
+    const useKey = !$('authSecret').disabled;
+    const secret = useKey ? $('authSecret').value : '';
+    try {
+      if (!connector || !name) throw Error('Choose a connector and enter a source name.');
+      if (useKey && !secret) throw Error('Enter the personal API key.');
+      $('save').disabled = true;
+      const result = await request('connect',{name,connector,secret});
+      if (result.url) {
+        const oauth = new URL(result.url);
+        const oauthState = oauth.searchParams.get('state') || '';
+        if (oauth.protocol !== 'https:' || !oauthState) throw Error('The connector did not return a sign-in state.');
+        sessionStorage.setItem('lifelake.oauth',JSON.stringify({state:oauthState,connector}));
+        location.assign(result.url);
+        return;
+      }
+      $('authSecret').value = '';
+      $('modal').close();
+      await reload();
+      active = result.name || name;
+      select(active);
+      feedback('Connected. Refresh your agent’s tool list to see this source.');
+    } catch (error) {
+      $('formError').hidden = false;
+      $('formError').textContent = error.message;
+    } finally { $('save').disabled = false; }
+    return;
+  }
   const config = structuredClone(state.config);
   let name = active;
   try {
@@ -274,7 +406,36 @@ $('runner').onsubmit = async event => {
     }
   }
 };
-reload();
+$('tokenForm').onsubmit = event => {
+  event.preventDefault();
+  key = $('adminToken').value.trim();
+  if (!key) return;
+  sessionStorage.setItem('lifelake',key);
+  $('adminToken').value = '';
+  reload();
+};
+async function start() {
+  const match = location.pathname.match(/^\/oauth\/callback\/([^/]+)$/);
+  if (!match) return reload();
+  const params = new URLSearchParams(location.search);
+  history.replaceState(null,'','/');
+  const saved = sessionStorage.getItem('lifelake.oauth');
+  sessionStorage.removeItem('lifelake.oauth');
+  const state = params.get('state');
+  const connector = match[1];
+  if (!key || !state || saved !== JSON.stringify({state,connector})) {
+    return problem('Sign-in expired','Start the connection again in this tab.');
+  }
+  try {
+    const result = await request('finish',{connector,state,code:params.get('code') || '',error:params.get('error') || ''});
+    active = result.name;
+    await reload();
+    feedback('Connected. Refresh your agent’s tool list to see this source.');
+  } catch (error) {
+    if (key) problem('Could not finish sign-in',error.message);
+  }
+}
+start();
 
 // Draw once at pixel-art resolution, with a fixed sky and shoreline across reloads.
 function lake() {
