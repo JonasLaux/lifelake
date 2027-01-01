@@ -1,0 +1,17 @@
+[
+  {
+    "name": "list_measurements",
+    "description": "Read one page of Withings measurements for a range of Unix timestamps in seconds.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "startdate": { "type": "integer", "minimum": 0, "description": "Start time in Unix seconds." },
+        "enddate": { "type": "integer", "minimum": 0, "description": "End time in Unix seconds." },
+        "meastype": { "type": "integer", "minimum": 1, "description": "Optional Withings measure type, for example 1 for weight." },
+        "offset": { "type": "integer", "minimum": 0, "description": "Use body.offset from the previous page when body.more is 1." }
+      },
+      "required": ["startdate", "enddate"],
+      "additionalProperties": false
+    }
+  }
+]

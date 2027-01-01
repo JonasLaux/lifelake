@@ -14,6 +14,36 @@ priv struct SaveRequest {
     config: Config
 }
 
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct Preset {
+    label: str
+    env: Vec<str> = []
+    command: str = ""
+}
+
+// Listing a connector only fills in a form. Only saved sources reach MCP.
+priv fn presets(home: str, config: str) -> Map<str, Preset> needs { std.sys.Fs } {
+    let result = Map.new<str, Preset>()
+    let dirs = std.sys.Fs.list(std.path.join(home, "connectors")) ?? return result
+    let local = (std.path.parent(std.sys.Fs.resolve(config) ?? config) ?? ".") == home
+    for dir in dirs {
+        if dir.kind != .Dir || !valid_name(dir.name, false) { continue }
+        let id = dir.name
+        let folder = "./connectors/$id"
+        let raw = std.sys.Fs.read_text(std.path.join(home, "$folder/connector.json")) ?? continue
+        let preset = std.json.decode<Preset>(raw) ?? continue
+        if preset.label.trim().is_empty() { continue }
+        let invalid = for key in preset.env {
+            if !valid_name(key, true) { break true }
+        } else { false }
+        if invalid { continue }
+        preset.command = if local { "$folder/$id" } else { std.path.join(home, "$folder/$id") }
+        result.insert(id.clone(), move preset)
+    }
+    result
+}
+
 priv fn admin_config(path: str) -> Config needs { std.sys.Fs } fails { Invalid } {
     try {
         if !std.sys.Fs.exists(path)? { return Config { sources: Map.new<str, Source>() } }
@@ -47,6 +77,10 @@ priv fn save_config(path: str, move request: SaveRequest) -> Config
 priv fn admin_action(path: str, action: str, body: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process }
     fails { Invalid } {
+    if action == "connectors" {
+        let binary = std.sys.Process.self_path() ?? fail Invalid { reason: "Cannot locate the admin executable." }
+        return std.json.encode(presets(std.path.parent(binary) ?? ".", path))
+    }
     let config = match action {
         "save" => {
             let request = std.json.decode<SaveRequest>(body) ?? fail Invalid { reason: "Save expects previous and config objects." }

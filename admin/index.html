@@ -66,8 +66,9 @@
     <div class="bar"><h2 id="modalTitle"></h2><button class="quiet close" aria-label="Close"><i data-icon="close"></i></button></div>
     <form id="form">
       <div id="sourceFields">
+        <label id="connectorField">Connector<select id="connector"></select></label>
         <label>Source name<input id="sourceName" required autocomplete="off" placeholder="journal"></label>
-        <label>Executable path<input id="executable" required autocomplete="off" placeholder="./connectors/journal" spellcheck="false"></label>
+        <label>Executable path<input id="executable" required autocomplete="off" placeholder="./connectors/journal/journal" spellcheck="false"></label>
         <p>Use a trusted executable with a matching .tools.json file. It runs with your permissions. Paths start at the config directory.</p>
         <label>Environment variable names<input id="variables" autocomplete="off" spellcheck="false" placeholder="JOURNAL_KEY, JOURNAL_USER"></label>
         <p>Enter names separated by commas. Keep secret values out of this form.</p>

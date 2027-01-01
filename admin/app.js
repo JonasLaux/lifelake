@@ -34,7 +34,7 @@ if (location.hash) {
 }
 const key = sessionStorage.getItem('lifelake');
 window.onhashchange = () => { if (location.hash) location.reload(); };
-let state, active, mode, running;
+let state, active, mode, running, connectors;
 const names = () => Object.keys(state.config.sources);
 function problem(title, description) {
   $('problem').hidden = false;
@@ -125,6 +125,11 @@ async function reload() {
   $('refresh').setAttribute('aria-busy','true');
   try {
     state = await request('state');
+    connectors = await request('connectors');
+    $('connector').replaceChildren(new Option('Custom executable',''));
+    for (const id of Object.keys(connectors).sort()) {
+      $('connector').add(new Option(connectors[id].label,id));
+    }
     $('connection').replaceChildren(el('i','','dot ok'),'Local');
     $('problem').hidden = true;
     $('workspace').hidden = false;
@@ -138,12 +143,21 @@ $('filter').oninput = () => { if (state) sourceList(); };
 $('mobile').onchange = e => select(e.target.value);
 $('reload').onclick = () => location.reload();
 $('refresh').onclick = reload;
+$('connector').onchange = () => {
+  const id = $('connector').value;
+  $('sourceName').value = id;
+  $('executable').value = connectors[id]?.command || '';
+  $('variables').value = connectors[id]?.env.join(', ') || '';
+  $('formError').hidden = true;
+};
 function openForm(next) {
   mode = next;
   const source = state.config.sources[active];
   const editing = mode === 'edit' || mode === 'add';
   $('modalTitle').textContent = {edit:'Edit source',add:'Add source',help:'Set up this source',remove:'Remove source?'}[mode];
   $('sourceFields').hidden = !editing;
+  $('connectorField').hidden = mode !== 'add' || !Object.keys(connectors).length;
+  $('connector').value = '';
   $('sourceName').disabled = $('executable').disabled = $('variables').disabled = !editing;
   $('sourceName').value = mode === 'add' ? '' : active;
   $('sourceName').readOnly = mode === 'edit';
@@ -156,8 +170,15 @@ function openForm(next) {
   $('help').replaceChildren();
   if (mode === 'help') {
     const {missing,problem} = state.connections[active];
-    if (problem) $('help').append(el('p',problem),el('code',source.command + '.tools.json'),
-      el('p','Place the tool manifest beside the executable and select Reload. Each tool needs a name, description and inputSchema.'));
+    if (problem) {
+      $('help').append(el('p',problem));
+      if (state.connections[active].tools.length) {
+        $('help').append(el('code',source.command),el('p','Build or install the executable at this path, then select Reload.'));
+      } else {
+        $('help').append(el('code',source.command + '.tools.json'),
+          el('p','Place the tool manifest beside the executable and select Reload. Each tool needs a name, description and inputSchema.'));
+      }
+    }
     if (missing.length) $('help').append(el('p','Set these environment variables for the admin app and your MCP client.'),
       el('code',missing.join(', ')),el('p','Restart both processes to pick up the values. Keep them out of the config file.'));
   } else if (mode === 'remove') {

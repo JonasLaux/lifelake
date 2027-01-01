@@ -1,0 +1,81 @@
+namespace withings
+
+@derive(std.Json, http.Query, Copy)
+@std.Json(deny_unknown_fields)
+priv struct Measurements {
+    startdate: u64
+    enddate: u64
+    meastype: Option<u64> = .None
+    offset: Option<u64> = .None
+}
+
+@derive(Copy)
+priv struct Invalid {}
+@derive(Copy)
+priv struct Rejected {}
+
+priv fn run(tool: str, args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, Rejected, http.ClientError, http.InvalidHeader } {
+    if tool != "list_measurements" { fail Invalid {} }
+    let input = std.json.decode<Measurements>(args) ?? fail Invalid {}
+    if input.enddate < input.startdate || input.meastype == .Some(0) { fail Invalid {} }
+    let req = http.ClientRequest.post("https://wbsapi.withings.net/measure")
+        .with_bearer(token)?
+        .with_header("Content-Type", "application/x-www-form-urlencoded")?
+        .with_text_body("action=getmeas&category=1&${http.format_query(input)}")
+    let result = http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
+    // Withings can report a failed request in an HTTP 200 response.
+    let status = result.get("status") ?? fail Rejected {}
+    if status.as_i64() != .Some(0) { fail Rejected {} }
+    result
+}
+
+pub fn main() -> u8 {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let tool = std.sys.Env.var("LIFELAKE_TOOL") ?? ""
+        let args = std.sys.Env.var("LIFELAKE_ARGUMENTS") ?? "{}"
+        let token = std.sys.Env.var("WITHINGS_ACCESS_TOKEN") ?? ""
+        if token.trim().is_empty() {
+            std.sys.Stdio.eprintln("WITHINGS_ACCESS_TOKEN is required")
+            return 1
+        }
+        try {
+            std.sys.Stdio.write_out(run(tool, args, token)?.encode())?
+            0
+        } catch {
+            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); 2 }
+            e => { std.sys.Stdio.eprintln("Withings request failed"); 1 }
+        }
+    }
+}
+
+test "requests measured values for one date range and optional page" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        let response = r#"{"status":0,"body":{"measuregrps":[],"more":0}}"#
+        http.ClientStubCtrl.on(.Post, .Target { target: "/measure" }, 200, response)
+        let result = run("list_measurements", r#"{"startdate":10,"enddate":20,"meastype":1,"offset":5}"#, "token")?
+        assert result.encode() == response
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].headers.get("Authorization") == .Some("Bearer token")
+        assert requests[0].headers.get("Content-Type") == .Some("application/x-www-form-urlencoded")
+        assert requests[0].body == (http.ClientBody.Text { data: "action=getmeas&category=1&startdate=10&enddate=20&meastype=1&offset=5" })
+    }
+}
+
+test "rejects invalid arguments before calling Withings" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        for input in ["{}", r#"{"startdate":2,"enddate":1}"#, r#"{"startdate":1,"enddate":2,"action":"other"}"#] {
+            assert try { let _ = run("list_measurements", input, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        }
+        assert http.ClientStubCtrl.requests().is_empty()
+    }
+}
+
+test "treats a nonzero Withings status as an upstream failure" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Post, .Target { target: "/measure" }, 200, r#"{"status":401}"#)
+        assert try { let _ = run("list_measurements", r#"{"startdate":1,"enddate":2}"#, "token")?; false } catch { Rejected { .. } => true, e => fail e }
+    }
+}

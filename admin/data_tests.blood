@@ -51,3 +51,22 @@ test "first launch needs no config and never replaces an unreadable config" {
         assert std.sys.Fs.read_text(path)? == "{"
     }
 }
+
+test "the admin finds optional connector folders without enabling sources" {
+    provide { std.sys.MemFs } {
+        std.sys.Fs.create_dir("/app")?
+        std.sys.Fs.create_dir("/app/connectors")?
+        std.sys.Fs.create_dir("/app/connectors/books")?
+        std.sys.Fs.create_dir("/app/connectors/broken")?
+        std.sys.write_text("/app/connectors/books/connector.json", r#"{"label":"Books","env":["BOOKS_TOKEN"]}"#)?
+        std.sys.write_text("/app/connectors/broken/connector.json", "{")?
+        let options = presets("/app", "/app/lifelake.json")
+        assert options.len() == 1
+        let books = options.get("books")?
+        assert books.command == "./connectors/books/books"
+        assert books.env[0] == "BOOKS_TOKEN"
+        assert !std.sys.Fs.exists("/app/lifelake.json")?
+        let other = presets("/app", "/lifelake.json")
+        assert std.sys.Fs.resolve(other.get("books")?.command)? == "/app/connectors/books/books"
+    }
+}

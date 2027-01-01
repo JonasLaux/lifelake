@@ -12,6 +12,11 @@
 .lifelake/
 .env
 /examples/hevy/hevy
+/connectors/bluesky/bluesky
+/connectors/garmin/garmin
+/connectors/hevy/hevy
+/connectors/withings/withings
+/connectors/ynab/ynab
 /lifelake-admin
 .env.*
 /export-notes

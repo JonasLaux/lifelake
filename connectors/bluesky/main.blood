@@ -1,0 +1,80 @@
+namespace bluesky
+
+@derive(std.Json, http.Query)
+@std.Json(deny_unknown_fields)
+priv struct Profile {
+    actor: str
+}
+
+@derive(std.Json, http.Query)
+@std.Json(deny_unknown_fields)
+priv struct Feed {
+    actor: str
+    limit: u64 = 10
+    cursor: Option<str> = .None
+}
+
+@derive(Copy)
+priv struct Invalid {}
+
+priv fn target(tool: str, args: str) -> str fails { Invalid } {
+    match tool {
+        "get_profile" => {
+            let input = std.json.decode<Profile>(args) ?? fail Invalid {}
+            if input.actor.trim().is_empty() { fail Invalid {} }
+            "app.bsky.actor.getProfile?${http.format_query(input)}"
+        }
+        "get_author_feed" => {
+            let input = std.json.decode<Feed>(args) ?? fail Invalid {}
+            if input.actor.trim().is_empty() || input.limit < 1 || input.limit > 100 { fail Invalid {} }
+            if input.cursor is .Some(cursor) && cursor.is_empty() { fail Invalid {} }
+            "app.bsky.feed.getAuthorFeed?${http.format_query(input)}"
+        }
+        _ => fail Invalid {},
+    }
+}
+
+priv fn run(tool: str, args: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError } {
+    let path = target(tool, args)?
+    let req = http.ClientRequest.get("https://public.api.bsky.app/xrpc/$path")
+    http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
+}
+
+pub fn main() -> u8 {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let tool = std.sys.Env.var("LIFELAKE_TOOL") ?? ""
+        let args = std.sys.Env.var("LIFELAKE_ARGUMENTS") ?? "{}"
+        try {
+            std.sys.Stdio.write_out(run(tool, args)?.encode())?
+            0
+        } catch {
+            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); 2 }
+            e => { std.sys.Stdio.eprintln("Bluesky request failed"); 1 }
+        }
+    }
+}
+
+test "profile and author feed use the public API and encode query values" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/xrpc/app.bsky.actor.getProfile?actor=bsky.app" }, 200, r#"{"handle":"bsky.app"}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "/xrpc/app.bsky.feed.getAuthorFeed?actor=did%3Aplc%3Aabc&limit=2&cursor=a%26b%3Dc" }, 200,
+            r#"{"feed":[],"cursor":"next"}"#)
+        assert run("get_profile", r#"{"actor":"bsky.app"}"#)?.encode() == r#"{"handle":"bsky.app"}"#
+        assert run("get_author_feed", r#"{"actor":"did:plc:abc","limit":2,"cursor":"a&b=c"}"#)?.encode() == r#"{"feed":[],"cursor":"next"}"#
+        assert http.ClientStubCtrl.requests().len() == 2
+    }
+}
+
+test "rejects invalid input and propagates upstream errors" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        assert target("get_author_feed", r#"{"actor":"bsky.app"}"#)? == "app.bsky.feed.getAuthorFeed?actor=bsky.app&limit=10"
+        for input in ["{}", r#"{"actor":" "}"#, r#"{"actor":"a","limit":101}"#, r#"{"actor":"a","extra":1}"#] {
+            assert try { let _ = run("get_author_feed", input)?; false } catch { Invalid { .. } => true, e => fail e }
+        }
+        assert http.ClientStubCtrl.requests().is_empty()
+        http.ClientStubCtrl.on_get("/xrpc/app.bsky.actor.getProfile", 404, "{}")
+        assert try { let _ = run("get_profile", r#"{"actor":"unknown.test"}"#)?; false } catch { http.ClientError.Response { .. } => true, e => fail e }
+    }
+}

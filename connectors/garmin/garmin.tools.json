@@ -1,0 +1,36 @@
+[
+  {
+    "name": "list_activities",
+    "description": "Read a live page of Garmin activities.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "start": { "type": "integer", "minimum": 0, "default": 0 },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 20 },
+        "startDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" },
+        "endDate": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" }
+      },
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_activity",
+    "description": "Read one live Garmin activity by ID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "activityId": { "type": "integer", "minimum": 1 } },
+      "required": ["activityId"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_daily_summary",
+    "description": "Read one live Garmin daily summary.",
+    "inputSchema": {
+      "type": "object",
+      "properties": { "date": { "type": "string", "pattern": "^[0-9]{4}-[0-9]{2}-[0-9]{2}$" } },
+      "required": ["date"],
+      "additionalProperties": false
+    }
+  }
+]

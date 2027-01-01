@@ -1,7 +1,7 @@
 {
   "sources": {
     "hevy": {
-      "command": "./examples/hevy/hevy",
+      "command": "./connectors/hevy/hevy",
       "env": ["HEVY_API_KEY"]
     }
   }

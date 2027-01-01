@@ -1,0 +1,107 @@
+namespace ynab
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct EmptyArgs {}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct AccountsArgs {
+    plan_id: str
+}
+
+@derive(Copy)
+priv struct Invalid {}
+
+priv fn valid_id(id: str) -> bool {
+    if id.trim().is_empty() { return false }
+    for i in 0..id.len() {
+        let c = id.byte(i)
+        let letter = (c >= 'A' && c <= 'Z') || (c >= 'a' && c <= 'z')
+        let digit = c >= '0' && c <= '9'
+        if !letter && !digit && c != '-' && c != '_' { return false }
+    }
+    true
+}
+
+priv fn request(url: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader } {
+    let request = http.ClientRequest.get(url).with_bearer(token)?
+    http.Client.execute(request)?.filter_status_ok()?.json<std.json.Value>()?
+}
+
+priv fn list_plans(args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError, http.InvalidHeader } {
+    let _ = std.json.decode<EmptyArgs>(args) ?? fail Invalid {}
+    request("https://api.ynab.com/v1/plans", token)?
+}
+
+priv fn list_accounts(args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError, http.InvalidHeader } {
+    let input = std.json.decode<AccountsArgs>(args) ?? fail Invalid {}
+    if !valid_id(input.plan_id) {
+        fail Invalid {}
+    }
+    request("https://api.ynab.com/v1/plans/${input.plan_id}/accounts", token)?
+}
+
+priv fn run(tool: str, args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError, http.InvalidHeader } {
+    if tool == "list_plans" { return list_plans(args, token)? }
+    if tool == "list_accounts" { return list_accounts(args, token)? }
+    fail Invalid {}
+}
+
+pub fn main() -> u8 {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let tool = std.sys.Env.var("LIFELAKE_TOOL") ?? ""
+        let args = std.sys.Env.var("LIFELAKE_ARGUMENTS") ?? "{}"
+        let token = std.sys.Env.var("YNAB_ACCESS_TOKEN") ?? ""
+        if token.trim().is_empty() {
+            std.sys.Stdio.eprintln("YNAB_ACCESS_TOKEN is required")
+            return 1
+        }
+        try {
+            std.sys.Stdio.write_out(run(tool, args, token)?.encode())?
+            0
+        } catch {
+            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); 2 }
+            e => { std.sys.Stdio.eprintln("YNAB request failed"); 1 }
+        }
+    }
+}
+
+test "list_plans uses bearer authentication and returns the API body" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/v1/plans" }, 200,
+            r#"{"data":{"plans":[{"id":"plan-1","name":"Everyday"}]}}"#)
+        let plans = list_plans("{}", "token")?
+        assert plans.encode() == r#"{"data":{"plans":[{"id":"plan-1","name":"Everyday"}]}}"#
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].headers.get("Authorization") == .Some("Bearer token")
+    }
+}
+
+test "list_accounts uses a safe plan id and returns accounts" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/v1/plans/plan-1/accounts" }, 200,
+            r#"{"data":{"server_knowledge":4,"accounts":[{"id":"account-1","name":"Checking","balance":1250}]}}"#)
+        let accounts = list_accounts(r#"{"plan_id":"plan-1"}"#, "token")?
+        assert accounts.encode() == r#"{"data":{"server_knowledge":4,"accounts":[{"id":"account-1","name":"Checking","balance":1250}]}}"#
+    }
+}
+
+test "rejects malformed arguments, unsafe ids and failed responses before emitting data" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        assert try { let _ = list_plans(r#"{"unexpected":true}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = list_accounts(r#"{"plan_id":"x/../y"}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert http.ClientStubCtrl.requests().len() == 0
+        http.ClientStubCtrl.on(.Get, .Target { target: "/v1/plans" }, 401, r#"{"error":{"detail":"secret provider text"}}"#)
+        assert try { let _ = list_plans("{}", "token")?; false } catch { http.ClientError.Response { .. } => true, e => fail e }
+    }
+}

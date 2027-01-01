@@ -1,0 +1,22 @@
+[
+  {
+    "name": "list_plans",
+    "description": "Read the plans available to the YNAB token.",
+    "inputSchema": {
+      "type": "object",
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "list_accounts",
+    "description": "Read the accounts in one YNAB plan.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "plan_id": { "type": "string", "pattern": "^[A-Za-z0-9_-]+$" }
+      },
+      "required": ["plan_id"],
+      "additionalProperties": false
+    }
+  }
+]

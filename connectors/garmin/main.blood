@@ -1,0 +1,134 @@
+namespace garmin
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct ActivityArgs {
+    start: u64 = 0
+    limit: u64 = 20
+    @std.Json(rename: "startDate")
+    start_date: Option<str> = .None
+    @std.Json(rename: "endDate")
+    end_date: Option<str> = .None
+}
+
+@derive(std.Json, Copy)
+@std.Json(deny_unknown_fields)
+priv struct ActivityIdArgs {
+    @std.Json(rename: "activityId")
+    activity_id: u64
+}
+
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct DateArgs {
+    date: str
+}
+
+@derive(Copy)
+priv struct Invalid {}
+
+priv const BASE: str = "https://personal.connectapi.garmin.com"
+
+priv fn request(path: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { http.ClientError, http.InvalidHeader } {
+    let req = http.ClientRequest.get("$BASE$path").with_bearer(token)?
+    http.Client.execute(req)?.filter_status_ok()?.json<std.json.Value>()?
+}
+
+priv fn list_activities(args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError, http.InvalidHeader } {
+    let input = std.json.decode<ActivityArgs>(args) ?? fail Invalid {}
+    if input.limit < 1 || input.limit > 100 {
+        fail Invalid {}
+    }
+    let query = "?start=${input.start}&limit=${input.limit}"
+    if input.start_date is .Some(date) {
+        let _ = std.time.parse_date(date) ?? fail Invalid {}
+        query.push("&startDate=$date")
+    }
+    if input.end_date is .Some(date) {
+        let _ = std.time.parse_date(date) ?? fail Invalid {}
+        if input.start_date is .Some(start) && start > date { fail Invalid {} }
+        query.push("&endDate=$date")
+    }
+    request("/activitylist-service/activities/search/activities$query", token)?
+}
+
+priv fn get_activity(args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError, http.InvalidHeader } {
+    let input = std.json.decode<ActivityIdArgs>(args) ?? fail Invalid {}
+    if input.activity_id < 1 { fail Invalid {} }
+    request("/activity-service/activity/${input.activity_id}", token)?
+}
+
+priv fn get_daily_summary(args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError, http.InvalidHeader } {
+    let input = std.json.decode<DateArgs>(args) ?? fail Invalid {}
+    let _ = std.time.parse_date(input.date) ?? fail Invalid {}
+    request("/usersummary-service/v2/dailysummaries?startDate=${input.date}&endDate=${input.date}", token)?
+}
+
+priv fn run(tool: str, args: str, token: str) -> std.json.Value
+    needs { http.Client }
+    fails { Invalid, http.ClientError, http.InvalidHeader } {
+    if tool == "list_activities" { return list_activities(args, token)? }
+    if tool == "get_activity" { return get_activity(args, token)? }
+    if tool == "get_daily_summary" { return get_daily_summary(args, token)? }
+    fail Invalid {}
+}
+
+pub fn main() -> u8 {
+    provide { tls.awslc.Sys, tls.awslc.Live, http.Client.Host } {
+        let tool = std.sys.Env.var("LIFELAKE_TOOL") ?? ""
+        let args = std.sys.Env.var("LIFELAKE_ARGUMENTS") ?? "{}"
+        let token = std.sys.Env.var("GARMIN_ACCESS_TOKEN") ?? ""
+        if token.trim().is_empty() {
+            std.sys.Stdio.eprintln("GARMIN_ACCESS_TOKEN is required")
+            return 1
+        }
+        try {
+            std.sys.Stdio.write_out(run(tool, args, token)?.encode())?
+            0
+        } catch {
+            Invalid { .. } => { std.sys.Stdio.eprintln("Invalid tool request"); 2 }
+            e => { std.sys.Stdio.eprintln("Garmin request failed"); 1 }
+        }
+    }
+}
+
+test "lists activities with bounded filters and bearer auth" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/activitylist-service/activities/search/activities?start=10&limit=5&startDate=2026-01-02&endDate=2026-01-03" }, 200,
+            r#"{"activities":[{"activityId":42}]}"#)
+        let result = list_activities(r#"{"start":10,"limit":5,"startDate":"2026-01-02","endDate":"2026-01-03"}"#, "token")?
+        assert result.encode() == r#"{"activities":[{"activityId":42}]}"#
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 1
+        assert requests[0].headers.get("Authorization") == .Some("Bearer token")
+    }
+}
+
+test "reads activity and daily summary paths" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        http.ClientStubCtrl.on(.Get, .Target { target: "/activity-service/activity/42" }, 200, r#"{"activityId":42}"#)
+        http.ClientStubCtrl.on(.Get, .Target { target: "/usersummary-service/v2/dailysummaries?startDate=2026-01-02&endDate=2026-01-02" }, 200, r#"[{"calendarDate":"2026-01-02"}]"#)
+        assert get_activity(r#"{"activityId":42}"#, "token")?.encode() == r#"{"activityId":42}"#
+        assert get_daily_summary(r#"{"date":"2026-01-02"}"#, "token")?.encode() == r#"[{"calendarDate":"2026-01-02"}]"#
+    }
+}
+
+test "rejects malformed arguments before making requests" {
+    provide { http.Client.Stub(http.ClientStubConfig.empty()) } {
+        assert try { let _ = list_activities(r#"{"limit":101}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = list_activities(r#"{"startDate":"2026/01/02"}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = list_activities(r#"{"startDate":"2026-02-29"}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = list_activities(r#"{"startDate":"2026-01-02","endDate":"2026-01-01"}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = get_activity(r#"{"activityId":0}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert try { let _ = get_daily_summary(r#"{"date":"nope"}"#, "token")?; false } catch { Invalid { .. } => true, e => fail e }
+        assert http.ClientStubCtrl.requests().len() == 0
+    }
+}

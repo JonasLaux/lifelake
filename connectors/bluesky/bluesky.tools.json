@@ -1,0 +1,28 @@
+[
+  {
+    "name": "get_profile",
+    "description": "Read a public Bluesky profile by handle or DID.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "actor": { "type": "string", "minLength": 1, "description": "A handle such as bsky.app (without @) or a DID." }
+      },
+      "required": ["actor"],
+      "additionalProperties": false
+    }
+  },
+  {
+    "name": "get_author_feed",
+    "description": "Read one page of an author's public posts, replies and reposts.",
+    "inputSchema": {
+      "type": "object",
+      "properties": {
+        "actor": { "type": "string", "minLength": 1, "description": "A handle such as bsky.app (without @) or a DID." },
+        "limit": { "type": "integer", "minimum": 1, "maximum": 100, "default": 10 },
+        "cursor": { "type": "string", "minLength": 1, "description": "The cursor from the previous page." }
+      },
+      "required": ["actor"],
+      "additionalProperties": false
+    }
+  }
+]
