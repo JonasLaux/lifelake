@@ -51,25 +51,40 @@ priv struct TokenParams {
     code_verifier: Option<str> = .None
 }
 
-priv fn env(name: str) -> str needs { std.sys.Env } {
-    if name.is_empty() { return "" }
-    std.sys.Env.var(name) ?? ""
+@derive(std.Json)
+@std.Json(deny_unknown_fields)
+priv struct OAuthClient {
+    id: str
+    secret: str = ""
 }
 
-priv fn client_id(auth: Auth) -> str needs { std.sys.Env } fails { Invalid } {
-    let value = env(auth.client_id_env)
-    if value.trim().is_empty() { fail Invalid { reason: "Missing OAuth client ID." } }
-    value
+// Use one complete app. Never combine a pasted ID with a server secret.
+priv fn oauth_client(auth: Auth, supplied: Option<OAuthClient>) -> OAuthClient needs { std.sys.Env } fails { Invalid } {
+    let client = supplied.clone() ?? OAuthClient {
+        id: std.sys.Env.var(auth.client_id_env) ?? "",
+        secret: if auth.client_secret_env.is_empty() { "" } else { std.sys.Env.var(auth.client_secret_env) ?? "" },
+    }
+    if client.id.trim().is_empty() { fail Invalid { reason: "Enter the OAuth client ID." } }
+    if !auth.client_secret_env.is_empty() && client.secret.trim().is_empty() {
+        fail Invalid { reason: "Enter the OAuth client secret." }
+    }
+    if auth.client_secret_env.is_empty() && !client.secret.is_empty() {
+        fail Invalid { reason: "This connector only accepts a client ID." }
+    }
+    if client.id.contains("\n") || client.id.contains("\r") || client.secret.contains("\n") || client.secret.contains("\r") {
+        fail Invalid { reason: "Enter each OAuth credential on one line." }
+    }
+    client
 }
 
 // Build the provider URL and never include a client secret in it.
-priv fn authorize_url(auth: Auth, redirect: str, state: str, verifier: str) -> str
+priv fn authorize_url(auth: Auth, client: Option<OAuthClient>, redirect: str, state: str, verifier: str) -> str
     needs { std.sys.Env }
     fails { Invalid } {
     if auth.kind != "oauth2" || auth.authorize_url.trim().is_empty() || redirect.trim().is_empty() || state.trim().is_empty() {
         fail Invalid { reason: "OAuth authorization metadata is incomplete." }
     }
-    let id = client_id(auth)?
+    let id = oauth_client(auth, client)?.id
     let challenge = if auth.pkce {
         if verifier.trim().is_empty() { fail Invalid { reason: "OAuth PKCE verifier is missing." } }
         std.enc.base64_str(std.crypto.sha256(verifier), .UrlNoPad)
@@ -136,6 +151,7 @@ priv fn jwt_tokens(text: str) -> Tokens needs { std.sys.Clock } fails { Invalid 
 }
 
 priv struct Grant {
+    client: Option<OAuthClient> = .None
     redirect: str = ""
     code: str = ""
     verifier: str = ""
@@ -153,15 +169,14 @@ priv fn token_request(auth: Auth, input: Grant) -> http.ClientRequest
     if auth.kind != "oauth2" || (input.refresh.is_empty() && input.code.is_empty()) {
         fail Invalid { reason: "OAuth code or refresh token is missing." }
     }
-    let secret = env(auth.client_secret_env)
-    if !auth.client_secret_env.is_empty() && secret.trim().is_empty() { fail Invalid { reason: "Missing OAuth client secret." } }
+    let client = oauth_client(auth, input.client)?
     let params = TokenParams {
         action: if auth.action.is_empty() { .None } else { .Some(auth.action.clone()) },
         grant_type: if input.code.is_empty() { "refresh_token" } else { "authorization_code" },
         code: if input.code.is_empty() { .None } else { .Some(input.code.clone()) },
         refresh_token: if input.refresh.is_empty() { .None } else { .Some(input.refresh.clone()) },
-        client_id: client_id(auth)?,
-        client_secret: if secret.is_empty() { .None } else { .Some(secret) },
+        client_id: client.id,
+        client_secret: if client.secret.is_empty() { .None } else { .Some(client.secret) },
         redirect_uri: if input.code.is_empty() { .None } else { .Some(input.redirect.clone()) },
         code_verifier: if auth.pkce && !input.code.is_empty() { .Some(input.verifier.clone()) } else { .None },
     }
@@ -175,7 +190,7 @@ priv fn token_failure(status: u16, body: [u8]) -> str {
     let .Some(code) = value.get_view("error") else { return http_error(status) }
     match code.as_str() ?? "" {
         "invalid_grant" => "HTTP $status (invalid_grant). Start sign-in again to renew access.",
-        "invalid_client" => "HTTP $status (invalid_client). Check the app credentials on the server.",
+        "invalid_client" => "HTTP $status (invalid_client). Check the OAuth app credentials.",
         "invalid_scope" => "HTTP $status (invalid_scope). Check the connector's requested permissions.",
         _ => http_error(status),
     }
@@ -204,7 +219,7 @@ test "PKCE authorization URLs are encoded and never contain a secret" {
     provide { std.sys.Env.Test } {
         std.sys.Env.Test.set("CLIENT_ID", "client with spaces")
         let auth = Auth { kind: "oauth2", authorize_url: "https://provider.test/authorize", client_id_env: "CLIENT_ID", scope: "read write", pkce: true }
-        let url = authorize_url(auth, "https://lake.test/callback?x=1", "state & value", "verifier")?
+        let url = authorize_url(auth, .None, "https://lake.test/callback?x=1", "state & value", "verifier")?
         assert url.contains("response_type=code")
         assert url.contains("client_id=client%20with%20spaces")
         assert url.contains("code_challenge_method=S256")

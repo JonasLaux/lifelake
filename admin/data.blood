@@ -80,7 +80,15 @@ priv fn admin_action(path: str, action: str, body: str) -> str
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, std.sys.Stdio, http.Client }
     fails { Invalid } {
     if action == "connectors" {
-        return std.json.encode(available(path)?)
+        let options = available(path)?
+        let values = options.values_view_mut()
+        for option in mut values {
+            option.setup = ""
+            if option.auth.kind == "oauth2" {
+                option.setup = try { let _ = oauth_client(option.auth, .None)?; "" } catch { Invalid { reason } => reason }
+            }
+        }
+        return std.json.encode(options)
     }
     let config = match action {
         "save" => {

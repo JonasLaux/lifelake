@@ -5,6 +5,8 @@ namespace lifelake
 @std.Json(deny_unknown_fields)
 priv struct Login {
     connector: str
+    @std.Json(omit_empty: true)
+    client: Option<OAuthClient> = .None
     key: str = ""
     access: str = ""
     refresh: str = ""
@@ -16,6 +18,7 @@ priv struct Login {
 priv struct Connect {
     name: str
     connector: str
+    client: Option<OAuthClient> = .None
     secret: str = ""
 }
 
@@ -39,6 +42,7 @@ priv struct Connected { name: str, url: str = "" }
 priv struct Pending {
     name: str = ""
     connector: str = ""
+    client: Option<OAuthClient> = .None
     state: str = ""
     verifier: str = ""
     expires: u64 = 0
@@ -68,18 +72,6 @@ priv fn available(path: str) -> Map<str, Preset>
         for id in options.keys() {
             let .Some(option) = options.get_view(id) else { continue }
             if option.auth.kind == "none" && !option.env.is_empty() { let _ = options.remove(id) ?? continue }
-        }
-    }
-    let values = options.values_view_mut()
-    for option in mut values {
-        let auth = option.auth.clone()
-        option.setup = ""
-        if auth.kind == "oauth2" {
-            for variable in [auth.client_id_env, auth.client_secret_env] {
-                if !variable.is_empty() && (std.sys.Env.var(variable) ?? "").trim().is_empty() {
-                    option.setup.push("Set $variable on the server. ")
-                }
-            }
         }
     }
     options
@@ -161,13 +153,13 @@ priv fn connect_source(path: str, input: Connect, mut pending: Pending) -> Conne
     let login = Login { connector: input.connector.clone() }
     let result = Connected { name: input.name.clone() }
     if auth.kind == "oauth2" && input.secret.is_empty() {
-        if !option.setup.is_empty() { fail Invalid { reason: option.setup } }
-        let next = Pending { name: input.name.clone(), connector: input.connector.clone(),
+        let next = Pending { name: input.name.clone(), connector: input.connector.clone(), client: input.client.clone(),
             state: random_hex()?, verifier: random_hex()?, expires: now_seconds() + 600 }
-        result.url = authorize_url(auth, callback(input.connector), next.state, next.verifier)?
+        result.url = authorize_url(auth, next.client, callback(input.connector), next.state, next.verifier)?
         pending = move next
         return result
     }
+    if input.client.is_some() { fail Invalid { reason: "OAuth app credentials require sign-in." } }
     if auth.kind == "key_exchange" || !auth.key_env.is_empty() {
         if input.secret.trim().is_empty() || input.secret.contains("\n") || input.secret.contains("\r") {
             fail Invalid { reason: "Enter a valid API key." }
@@ -185,20 +177,19 @@ priv fn connect_source(path: str, input: Connect, mut pending: Pending) -> Conne
 
 priv fn finish_source(path: str, input: Finish, mut pending: Pending) -> Connected
     needs { std.sys.Fs, std.sys.Env, std.sys.Process, std.sys.Clock, std.sys.Random, http.Client } fails { Invalid } {
-    if pending.state.is_empty() || !std.crypto.ct_eq(input.state, pending.state) ||
-        pending.connector != input.connector || pending.expires <= now_seconds() {
+    if pending.expires <= now_seconds() { pending = Pending {} }
+    if pending.state.is_empty() || !std.crypto.ct_eq(input.state, pending.state) || pending.connector != input.connector {
         fail Invalid { reason: "Sign-in expired or did not match. Start again." }
     }
-    let name = pending.name.clone()
-    let verifier = pending.verifier.clone()
-    pending = Pending {}
+    let flow = std.mem.replace(mut pending, Pending {})
     if !input.error.is_empty() || input.code.is_empty() { fail Invalid { reason: "Sign-in was not completed." } }
     let option = available(path)?.get(input.connector) ?? fail Invalid { reason: "Connector is no longer installed." }
-    let tokens = exchange(option.auth, Grant { redirect: callback(input.connector), code: input.code.clone(), verifier })?
-    let login = Login { connector: input.connector.clone() }
+    let tokens = exchange(option.auth, Grant { redirect: callback(input.connector), code: input.code.clone(),
+        verifier: flow.verifier, client: flow.client.clone() })?
+    let login = Login { connector: flow.connector, client: flow.client }
     apply_tokens(mut login, move tokens)?
-    store_login(path, name, move login)?
-    Connected { name }
+    store_login(path, flow.name, move login)?
+    Connected { name: flow.name }
 }
 
 priv fn connection_action(path: str, action: str, body: str, mut pending: Pending) -> str
@@ -243,7 +234,7 @@ priv fn managed_variable(path: str, name: str, source: Source) -> Option<str>
     if auth.kind == "oauth2" && login.refresh.is_empty() {
         fail Invalid { reason: "Sign-in expired. Disconnect and reconnect this source." }
     }
-    let tokens = exchange(auth, Grant { refresh: login.refresh.clone(), key: login.key.clone() })?
+    let tokens = exchange(auth, Grant { refresh: login.refresh.clone(), key: login.key.clone(), client: login.client.clone() })?
     apply_tokens(mut login, move tokens)?
     let result = "$variable=${login.access}"
     saved.insert(name.clone(), move login)

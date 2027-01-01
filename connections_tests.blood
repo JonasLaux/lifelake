@@ -37,6 +37,7 @@ test "OAuth binds state and provider, consumes callbacks once and rotates the sa
         input.connector = "books"
         http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"access_token":"initial","refresh_token":"first","expires_in":120}"#)
         assert finish_source(path, input, mut pending)?.name == "books"
+        assert logins(path)?.get("books")?.client.is_none()
         assert try { let _ = finish_source(path, input, mut pending)?; false } catch { Invalid { .. } => true }
         let source = runtime_config(path)?.sources.get("books")?
         assert managed_variable(path, "books", source)? == .Some("TOKEN=initial")
@@ -57,6 +58,40 @@ test "OAuth binds state and provider, consumes callbacks once and rotates the sa
     }
 }
 
+test "pasted app credentials follow one OAuth login through code exchange, refresh and disconnect" {
+    provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable, std.sys.Stdio.Capture,
+              std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
+        install_test_connector(r#"{"kind":"oauth2","client_id_env":"APP_ID","client_secret_env":"APP_SECRET","token_env":"TOKEN","authorize_url":"https://example.org/auth","token_url":"https://example.org/token"}"#)?
+        let path = "/app/lifelake.json"
+        let pending = Pending {}
+        let request = r#"{"name":"mine","connector":"books","client":{"id":"my-app","secret":"private&value"}}"#
+        let redirect = connection_action(path, "connect", request, mut pending)?
+        assert redirect.contains("client_id=my-app") && !redirect.contains("private")
+        assert !std.sys.Fs.exists("$path.vault")?
+        std.sys.Env.Test.set("APP_ID", "server-app")
+        std.sys.Env.Test.set("APP_SECRET", "server-secret")
+        http.ClientStubCtrl.on(.Post, .Target { target: "/token" }, 200, r#"{"access_token":"access","refresh_token":"renew","expires_in":120}"#)
+        let input = Finish { connector: "books", state: pending.state.clone(), code: "demo" }
+        let result = connection_action(path, "finish", std.json.encode(input), mut pending)?
+        assert pending.client.is_none() && !result.contains("private")
+        let source = runtime_config(path)?.sources.get("mine")?
+        std.sys.Clock.Test.advance(std.time.seconds(120))
+        assert managed_variable(path, "mine", source)? == .Some("TOKEN=access")
+        let requests = http.ClientStubCtrl.requests()
+        assert requests.len() == 2
+        assert requests[0].body == (http.ClientBody.Text { data: "grant_type=authorization_code&code=demo&client_id=my-app&client_secret=private%26value&redirect_uri=http%3A%2F%2F127.0.0.1%3A7463%2Foauth%2Fcallback%2Fbooks" })
+        assert requests[1].body == (http.ClientBody.Text { data: "grant_type=refresh_token&refresh_token=renew&client_id=my-app&client_secret=private%26value" })
+        for action in ["state", "connectors"] {
+            let response = admin_action(path, action, "{}")?
+            assert !response.contains("my-app") && !response.contains("private") && !response.contains("server-secret")
+        }
+        let partial = r#"{"name":"other","connector":"books","client":{"id":"other-app"}}"#
+        assert try { let _ = connection_action(path, "connect", partial, mut pending)?; false } catch { Invalid { .. } => true }
+        let _ = connection_action(path, "disconnect", r#"{"name":"mine"}"#, mut pending)?
+        assert logins(path)?.is_empty() && !std.sys.Fs.exists(path)?
+    }
+}
+
 test "managed mode only connects installed programs and never exposes a saved API key" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable, std.sys.Stdio.Capture,
               std.sys.Clock.Fixed, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
@@ -67,6 +102,7 @@ test "managed mode only connects installed programs and never exposes a saved AP
         assert try { let _ = admin_action(path, "save", "{}")?; false } catch { Invalid { .. } => true }
         assert try { let _ = connection_action(path, "connect", r#"{"name":"x","connector":"../tmp","secret":"k"}"#, mut pending)?; false } catch { Invalid { .. } => true }
         assert try { let _ = connection_action(path, "connect", r#"{"name":"x","connector":"books","command":"/tmp/x","secret":"k"}"#, mut pending)?; false } catch { Invalid { .. } => true }
+        assert try { let _ = connection_action(path, "connect", r#"{"name":"x","connector":"books","secret":"k","client":{"id":"app"}}"#, mut pending)?; false } catch { Invalid { .. } => true }
         let response = connection_action(path, "connect", input, mut pending)?
         assert !response.contains("demo-key")
         assert !admin_action(path, "state", "{}")?.contains("demo-key")
@@ -153,13 +189,16 @@ test "an expired sign-in cannot exchange a code or create a connection" {
     provide { std.sys.MemFs, std.sys.Env.Test, std.sys.Process.Test, TestExecutable,
               std.sys.Clock.Test, std.sys.Random.Fixed, http.Client.Stub(http.ClientStubConfig.empty()) } {
         install_test_connector(r#"{"kind":"oauth2","client_id_env":"APP_ID","token_env":"TOKEN","authorize_url":"https://example.org/auth","token_url":"https://example.org/token","pkce":true}"#)?
-        std.sys.Env.Test.set("APP_ID", "foo")
         let path = "/app/lifelake.json"
         let pending = Pending {}
-        let _ = connect_source(path, Connect { name: "books", connector: "books" }, mut pending)?
+        let request = Connect { name: "books", connector: "books", client: .Some(OAuthClient { id: "pasted", secret: "unexpected" }) }
+        assert try { let _ = connect_source(path, request, mut pending)?; false } catch { Invalid { .. } => true }
+        request.client = .Some(OAuthClient { id: "pasted" })
+        assert connect_source(path, request, mut pending)?.url.contains("client_id=pasted")
         let response = Finish { connector: "books", code: "demo", state: pending.state.clone() }
         std.sys.Clock.Test.advance(std.time.seconds(600))
         assert try { let _ = finish_source(path, response, mut pending)?; false } catch { Invalid { .. } => true }
+        assert pending.client.is_none()
         assert http.ClientStubCtrl.requests().is_empty()
         assert runtime_config(path)?.sources.is_empty()
     }
